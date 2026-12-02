@@ -11,7 +11,11 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 
 const GL = "D:/shujia/gloss-library";
 const GU = "D:/shujia/gloss-upstream";
-const PY = "C:/Users/Administrator/.workbuddy/binaries/python/envs/default/Scripts/python.exe";
+const PY = [
+  process.env.GLOSS_PY,
+  `${GL}/.venv/Scripts/python.exe`,
+  "C:/Users/Administrator/.workbuddy/binaries/python/envs/default/Scripts/python.exe",
+].filter(Boolean).find((p) => existsSync(p));
 const STATUS = `${GL}/data/x-sync-status.json`;
 const USER_ID = process.env.GLOSS_USER_ID || "user_3L5fuAOEc9L4CDjPa8EQc83Yh49";
 
@@ -30,45 +34,56 @@ if (prev.running && Date.now() - (prev.at ?? 0) < 30 * 60_000) {
   process.exit(0);
 }
 
+if (!PY) {
+  status({ running: false, error: "找不到 Python 解释器——装一个 venv 到 gloss-library/.venv，或用 GLOSS_PY 环境变量指定。", step: "fetch" });
+  console.log("找不到 Python 解释器。");
+  process.exit(1);
+}
+
 if (!existsSync(`${GL}/.x_token`)) {
   status({ running: false, error: "缺少 .x_token 凭证——先跑一次 fetch-x.bat 或 save_token.py 生成。", step: "fetch" });
   console.log("缺少 .x_token。");
   process.exit(1);
 }
 
-status({ running: true, at: Date.now(), step: "fetch", error: null, lines: [], result: null });
+status({ running: true, at: Date.now(), step: "fetch", error: null, lines: [], result: null, done: false, finishedAt: null });
 
 function run(step, cmd, cwd, extraEnv = {}) {
   return new Promise((resolve) => {
     status({ step });
     let tail = [];
     const push = (d) => {
-      tail = [...tail, ...d.toString().split("\n")].filter(Boolean).slice(-10);
+      tail = [...tail, ...d.toString().split(/\r?\n/).map((s) => s.trim()).filter(Boolean)].slice(-10);
       status({ lines: tail });
     };
     const p = spawn(cmd[0], cmd.slice(1), { cwd, env: { ...process.env, ...extraEnv } });
     p.stdout.on("data", push);
     p.stderr.on("data", push);
-    p.on("close", (code) => resolve(code ?? -1));
-    p.on("error", () => resolve(-1));
+    p.on("close", (code) => resolve({ code: code ?? -1, tail }));
+    p.on("error", (e) => {
+      push(`启动子进程失败：${e.code || e.message}`);
+      resolve({ code: -1, tail });
+    });
   });
 }
 
-let code = await run("fetch", [PY, "scripts/fetch_bookmarks.py"], GL);
-if (code !== 0) {
-  status({ running: false, error: "拉取书签失败——多半是 .x_token 过期，删掉重跑 fetch-x.bat 重新贴凭证。" });
+const why = (r) => (r.tail.length ? r.tail.slice(-2).join(" ") : "子进程没有任何输出");
+
+let r = await run("fetch", [PY, "scripts/fetch_bookmarks.py"], GL);
+if (r.code !== 0) {
+  status({ running: false, error: `拉取书签失败：${why(r)}` });
   process.exit(1);
 }
 
-code = await run("sqlite", [PY, "scripts/import_bookmarks_json.py", "bookmarks_raw.json"], GL);
-if (code !== 0) {
-  status({ running: false, error: "写入 gloss-library 失败。" });
+r = await run("sqlite", [PY, "scripts/import_bookmarks_json.py", "bookmarks_raw.json"], GL);
+if (r.code !== 0) {
+  status({ running: false, error: `写入 gloss-library 失败：${why(r)}` });
   process.exit(1);
 }
 
-code = await run("neon", [process.execPath, "--experimental-sqlite", "scripts/import-x-bookmarks.js"], GU, { GLOSS_USER_ID: USER_ID });
-if (code !== 0) {
-  status({ running: false, error: "推送到 Neon 失败——看上方日志。" });
+r = await run("neon", [process.execPath, "--experimental-sqlite", "scripts/import-x-bookmarks.js"], GU, { GLOSS_USER_ID: USER_ID });
+if (r.code !== 0) {
+  status({ running: false, error: `推送到 Neon 失败：${why(r)}` });
   process.exit(1);
 }
 

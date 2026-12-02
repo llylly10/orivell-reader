@@ -34,6 +34,23 @@ export function usingCustomAI(): boolean {
   return Boolean(CUSTOM_BASE);
 }
 
+/**
+ * 思考开关的字段位置因厂商而异，没有统一标准：
+ * - Together 用私有扩展 chat_template_kwargs.enable_thinking
+ * - 阿里百炼（DashScope）用顶层 enable_thinking
+ * 其余 OpenAI 兼容服务多半没有这个开关，发过去可能被拒收未知字段。
+ *
+ * 开着的代价（实测 qwen3.8-flash，2026-11-02）：首字节 4.71s、17 段推理；
+ * 关掉后同一问题首字节 0.50s、正文完全一致。所以自定义通道能关就关。
+ */
+const isDashScope = (base: string) => /(^|\.)aliyuncs\.com(\/|$)/.test(base.replace(/^https?:\/\//, "").split("/")[0]);
+
+/** 自定义通道下该不该发思考开关、发在哪一层。发不出开关时返回 null。 */
+function thinkingField(base: string, on: boolean): Record<string, unknown> | null {
+  if (isDashScope(base)) return { enable_thinking: on };
+  return null;
+}
+
 /* ==================== Anthropic（Claude）原生协议适配 ====================
  * Claude 的 Messages API 不是 OpenAI 协议：鉴权用 x-api-key 头、system 是顶层
  * 字段、工具调用是 content block（input 是对象不是字符串）、SSE 事件结构也不同。
@@ -279,8 +296,10 @@ export async function* streamChat(req: {
         stream_options: { include_usage: true },
         temperature: req.temperature ?? 0.4,
         max_tokens: req.maxTokens ?? 900,
-        // Together 的思考开关是私有扩展，别的兼容服务可能拒收未知字段
-        ...(custom ? {} : { chat_template_kwargs: { enable_thinking: false } }),
+        // 思考开关的字段位置因厂商而异：Together 走私有扩展，DashScope 走顶层
+        ...(custom
+          ? (thinkingField(base, false) ?? {})
+          : { chat_template_kwargs: { enable_thinking: false } }),
         messages: req.messages,
         ...(req.tools ? { tools: req.tools, tool_choice: req.toolChoice ?? "auto" } : {}),
       }),
@@ -443,7 +462,9 @@ export async function completeJSON<T>(req: {
         model: modelId,
         temperature: 0.3,
         max_tokens: req.maxTokens ?? 1400,
-        ...(custom ? {} : { chat_template_kwargs: { enable_thinking: Boolean(req.thinking) } }),
+        ...(custom
+          ? (thinkingField(base, Boolean(req.thinking)) ?? {})
+          : { chat_template_kwargs: { enable_thinking: Boolean(req.thinking) } }),
         response_format: { type: "json_object" },
         messages: req.messages,
       }),

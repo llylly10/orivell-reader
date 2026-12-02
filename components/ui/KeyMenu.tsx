@@ -159,20 +159,23 @@ function KeyPanel({ current, house, free, onSave, close }: { current: string; ho
           </div>
         )}
         <p className="mt-3 text-[11.5px] font-medium text-ink-2">{t("key.mainGroup")}</p>
-        <input
-          type="password"
-          value={draft}
-          onChange={(e) => {
-            setDraft(e.target.value);
-            setState("idle");
-          }}
-          onKeyDown={(e) => e.key === "Enter" && save()}
-          placeholder="tgp_v1_..."
-          autoComplete="off"
-          spellCheck={false}
-          aria-label={t("key.title")}
-          className="mt-1.5 h-9 w-full rounded-lg border border-rule bg-bg px-3 text-[13px] tracking-wide text-ink outline-none focus-visible:outline-none placeholder:text-ink-4 focus:border-rule-strong"
-        />
+        <label className="mt-1.5 block">
+          <span className="text-[11px] text-ink-3">{t("key.groupKey")}</span>
+          <input
+            type="password"
+            value={draft}
+            onChange={(e) => {
+              setDraft(e.target.value);
+              setState("idle");
+            }}
+            onKeyDown={(e) => e.key === "Enter" && save()}
+            placeholder="sk-... / tgp_v1_..."
+            autoComplete="off"
+            spellCheck={false}
+            aria-label={t("key.groupKey")}
+            className="mt-1 h-9 w-full rounded-lg border border-rule bg-bg px-3 text-[13px] tracking-wide text-ink outline-none focus-visible:outline-none placeholder:text-ink-4 focus:border-rule-strong"
+          />
+        </label>
         <Field label={t("key.modelLabel")} value={model} onChange={setModel} placeholder="qwen-plus / glm-4.7-flash…" />
         <div className="mt-2.5">
           <Field label={t("key.baseLabel")} value={base} onChange={setBase} placeholder="https://dashscope.aliyuncs.com/compatible…" />

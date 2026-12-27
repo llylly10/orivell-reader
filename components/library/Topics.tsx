@@ -2,7 +2,8 @@
 
 import { ViewTransition } from "react";
 import { fmtMinutes, isCustomKey, lookOf, topicArtSrc, type Book, type ShelfDef } from "@/lib/library";
-import { Cover, Glyph } from "./Book";
+import { Glyph } from "./Book";
+import { BookCoverCard } from "./CoverWall";
 import { useT, useLang } from "@/lib/lang-context";
 import { topicBlurb, topicName } from "@/lib/i18n";
 
@@ -101,24 +102,7 @@ export function TopicPage({ topic: t2, books, tools, onOpen }: { topic: ShelfDef
       <ul className="face-out">
         {books.map((b, i) => (
           <li key={b.id} style={{ ["--i" as string]: i }}>
-            <button type="button" className="face-btn" aria-label={`${b.title}, ${b.author}`} onClick={(e) => onOpen(b, e.currentTarget.querySelector(".face-cover") as HTMLElement)}>
-              <ViewTransition name={`book-${b.id}`} share="lib-morph" default="none">
-                <div className="face-cover">
-                  <Cover book={b} />
-                  {b.pct > 0 && b.pct < 1 && <span className="face-ribbon" aria-hidden />}
-                </div>
-              </ViewTransition>
-            </button>
-            <p className="mt-3 flex items-center gap-2 text-[12.5px] text-ink-3">
-              <span>{b.bookmark ? "Saved link" : fmtMinutes(b.minutes)}</span>
-              {b.pct > 0 && (
-                <>
-                  <span aria-hidden>·</span>
-                  <span className={b.pct >= 1 ? "text-good" : "text-rubric-text"}>{b.pct >= 1 ? t("book.read") : `${Math.round(b.pct * 100)}%`}</span>
-                </>
-              )}
-              {b.favorite && <span aria-label={t("book.favourite")}>⭐</span>}
-            </p>
+            <BookCoverCard book={b} index={i} morph onOpen={onOpen} />
           </li>
         ))}
         {!books.length && <li className="col-span-full py-16 text-center text-[14px] text-ink-3">{t("topics.nothingHere")}</li>}

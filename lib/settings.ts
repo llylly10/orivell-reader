@@ -46,7 +46,24 @@ export type Settings = {
    * by side, falling back to "inline" under 1100px.
    */
   transLayout: TranslationLayout;
+  /** "scroll" is the classic vertical reading flow; "book" opens a Folio-style spread on a desk. */
+  readMode: ReadMode;
+  /** Ambient lighting for book mode: natural plaster, banker's lamp, warm candle, or fireside. */
+  bookLamp: BookLamp;
+  /** "classic" keeps the compact floating note box; "typewriter" opens the Platen/Letterfield sheet. */
+  noteMode: NoteMode;
 };
+
+export type ReadMode = "scroll" | "book";
+export type NoteMode = "classic" | "typewriter";
+export type BookLamp = "daylight" | "lamp" | "candle" | "fireside";
+
+export const BOOK_LAMPS: { key: BookLamp; labelKey: string; swatch: string; glow: string }[] = [
+  { key: "daylight", labelKey: "bookMode.lampDaylight", swatch: "#e6e3db", glow: "#ffffff" },
+  { key: "lamp", labelKey: "bookMode.lampBanker", swatch: "#1f241c", glow: "#ffe3a3" },
+  { key: "candle", labelKey: "bookMode.lampCandle", swatch: "#1a140e", glow: "#ffb95c" },
+  { key: "fireside", labelKey: "bookMode.lampFireside", swatch: "#261312", glow: "#ff9b6a" },
+];
 
 export type TranslationLayout = "inline" | "end" | "columns";
 
@@ -73,6 +90,9 @@ export const DEFAULT_SETTINGS: Settings = {
   rail: true,
   listen: false,
   transLayout: "inline",
+  readMode: "scroll",
+  bookLamp: "daylight",
+  noteMode: "typewriter",
 };
 
 /** Swatch colours for the settings panel. The real palettes live in globals.css. */
@@ -110,6 +130,9 @@ export function applySettings(s: Settings) {
   el.dataset.face = s.face;
   el.dataset.align = s.align;
   el.dataset.paras = s.paras;
+  el.dataset.readMode = s.readMode;
+  el.dataset.bookLamp = s.bookLamp;
+  el.dataset.noteMode = s.noteMode;
   el.style.setProperty("--read-size", `${s.size}px`);
   el.style.setProperty("--leading", String(LEADING[s.leading]));
   el.style.setProperty("--measure-k", String(MEASURE[s.width]));
@@ -119,4 +142,4 @@ export function applySettings(s: Settings) {
  * The same thing as applySettings, as an inline script for <head>, so the
  * first paint already has the reader's theme, pen and type. Kept in sync by hand.
  */
-export const BOOT_SCRIPT = `try{var s=JSON.parse(localStorage.getItem("${SETTINGS_KEY}")||"{}"),e=document.documentElement,t=s.theme||"auto";if(t==="auto")t=matchMedia("(prefers-color-scheme: dark)").matches?"night":"paper";e.dataset.theme=t;e.dataset.pen=s.pen||"vermilion";e.dataset.face=s.face||"serif";e.dataset.align=s.align||"left";e.dataset.paras=s.paras||"spaced";if(s.size)e.style.setProperty("--read-size",s.size+"px");var L={tight:1.5,normal:1.64,loose:1.82},M={narrow:28,normal:32,wide:37};if(s.leading)e.style.setProperty("--leading",L[s.leading]);if(s.width)e.style.setProperty("--measure-k",M[s.width])}catch(x){}`;
+export const BOOT_SCRIPT = `try{var s=JSON.parse(localStorage.getItem("${SETTINGS_KEY}")||"{}"),e=document.documentElement,t=s.theme||"auto";if(t==="auto")t=matchMedia("(prefers-color-scheme: dark)").matches?"night":"paper";e.dataset.theme=t;e.dataset.pen=s.pen||"vermilion";e.dataset.face=s.face||"serif";e.dataset.align=s.align||"left";e.dataset.paras=s.paras||"spaced";e.dataset.readMode=s.readMode||"scroll";e.dataset.bookLamp=s.bookLamp||"daylight";e.dataset.noteMode=s.noteMode||"typewriter";if(s.size)e.style.setProperty("--read-size",s.size+"px");var L={tight:1.5,normal:1.64,loose:1.82},M={narrow:28,normal:32,wide:37};if(s.leading)e.style.setProperty("--leading",L[s.leading]);if(s.width)e.style.setProperty("--measure-k",M[s.width])}catch(x){}`;

@@ -39,9 +39,14 @@ const me = await currentUser();
   } catch {
     body = {};
   }
-  const base = (body.baseUrl?.trim() || process.env.AI_BASE_URL?.trim() || "").replace(/\/+$/, "");
-  const key = body.apiKey?.trim() || process.env.AI_API_KEY?.trim() || process.env.TOGETHER_API_KEY || "";
-  const model = body.model?.trim() || DEFAULT_MODEL;
+  const browserBase = (body.baseUrl?.trim() || "").replace(/\/+$/, "");
+  const browserKey = body.apiKey?.trim() || "";
+  const serverEmbedBase = (process.env.AI_EMBED_BASE_URL?.trim() || process.env.AI_BASE_URL?.trim() || "").replace(/\/+$/, "");
+  const serverEmbedKey = process.env.AI_EMBED_API_KEY?.trim() || process.env.AI_API_KEY?.trim() || process.env.TOGETHER_API_KEY || "";
+  const useBrowser = Boolean(browserBase) && (Boolean(browserKey) || browserBase === serverEmbedBase);
+  const base = useBrowser ? browserBase : serverEmbedBase;
+  const key = useBrowser ? browserKey || serverEmbedKey : browserKey || serverEmbedKey;
+  const model = body.model?.trim() || process.env.AI_EMBED_MODEL?.trim() || DEFAULT_MODEL;
   if (!base || !key) return Response.json({ error: "语义索引需要请求地址和密钥——在密钥弹窗里配好再来。" }, { status: 400 });
 
   const rows = await db()`

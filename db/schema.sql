@@ -126,6 +126,20 @@ create table if not exists dup_verdicts (
   primary key (user_id, group_hash)
 );
 
+alter table dup_verdicts add column if not exists keep_ids text;
+
+-- Duplicate candidate groups the reader reviewed and chose to keep ("different
+-- angles, keep all", or the surviving kept subset after removing redundant copies).
+-- Keyed by sorted article_ids joined with ',', so a newly arriving duplicate forms
+-- a new member_key and surfaces naturally.
+create table if not exists dup_dismissals (
+  user_id text not null,
+  member_key text not null,
+  note text not null default '',
+  created_at timestamptz not null default now(),
+  primary key (user_id, member_key)
+);
+
 -- Entity canonicalization: `name` stores the normalized key (lowercase latin,
 -- CJK kept as-is, punctuation stripped) so the same real thing merges; `display`
 -- keeps the first-seen original form for the graph label; `aliases` (JSON array

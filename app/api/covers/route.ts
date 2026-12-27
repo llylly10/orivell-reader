@@ -27,8 +27,8 @@ export async function POST(req: Request) {
   const apiKey = body.apiKey?.trim() || undefined;
   let free: Awaited<ReturnType<typeof checkFree>> | null = null;
   if (!apiKey) {
-    if (!usingCustomAI() && !process.env.TOGETHER_API_KEY) return needKey(null);
-    if (!usingCustomAI()) {
+    if (!usingCustomAI() && !body.baseUrl && !process.env.AI_IMAGE_BASE_URL && !process.env.TOGETHER_API_KEY) return needKey(null);
+    if (!usingCustomAI() && !body.baseUrl && !process.env.AI_IMAGE_BASE_URL) {
       free = await checkFree(req, 12);
       if (!free.ok) return needKey(free);
     }

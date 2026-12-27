@@ -1,161 +1,300 @@
 import { currentUser } from "@/lib/session";
 import { db } from "@/lib/db";
-import { canonicalUrl } from "@/lib/normalize";
+import { undash } from "@/lib/article";
+import {
+  buildDuplicateReport,
+  DUP_PROMPT_VERSION,
+  type RawDupInput,
+} from "@/lib/duplicates";
 
 export const runtime = "nodejs";
 export const maxDuration = 120;
 
-type Item = { id: string; url: string; title: string; opening: string; addedAt: number };
-type Group = { kind: "url" | "text" | "title" | "fuzzy" | "media"; items: Item[] };
+let schemaReady = false;
+async function ensureDupSchema() {
+  if (schemaReady) return;
+  await db().query(`
+    create table if not exists dup_dismissals (
+      user_id text not null,
+      member_key text not null,
+      note text not null default '',
+      created_at timestamptz not null default now(),
+      primary key (user_id, member_key)
+    )
+  `);
+  await db().query(`alter table dup_verdicts add column if not exists keep_ids text`);
+  schemaReady = true;
+}
 
-/** 标题 trigram 重叠系数——模糊预筛，捞出精确匹配漏掉的微调变体 */
-function overlapCoefficient(a: Set<string>, b: Set<string>): number {
-  let inter = 0;
-  for (const x of b) if (a.has(x)) inter++;
-  return inter / Math.max(1, Math.min(a.size, b.size));
-}
-function trigrams(s: string): Set<string> {
-  const t = new Set<string>();
-  const x = `  ${s.toLowerCase().replace(/\s+/g, " ").trim()}  `;
-  for (let i = 0; i < x.length - 2; i++) t.add(x.slice(i, i + 3));
-  return t;
-}
+export type CachedVerdict = {
+  verdict: string;
+  reason: string;
+  keepIds?: string[];
+};
+
+export type RemovedItem = {
+  id: string;
+  title: string;
+  author: string;
+  url: string;
+  removedAt: string;
+};
 
 /**
- * 重复候选扫描。四类信号：
- * - url：规范化后的地址相同（同页不同参数/入口）
- * - text：规范化正文哈希相同（逐字复制）
- * - title：归一化标题完全相同
- * - fuzzy：标题 trigram 重叠 ≥0.72（微调变体：表情前缀、标点、个别词差异）
- *   ——模糊层会混入假阳性（同句式不同主题），由「智能判定」交给 LLM 分拣。
- * 绝不自动删除——合并由设置页人工确认。
+ * 扫描书架重复与同题多视角候选组：
+ * - content：同链接 / 剥离推文元数据后正文一致 / 同标题 / 正文高相似
+ * - media_quote：引用同一原推（原推+转评或多人转评） / 共享同一配图或视频
+ * - resource：提到同一 GitHub 仓库或同一外部链接（最常包含不同角度）
+ * - shortItems：无正文或极短帖
+ * - dismissedGroups：用户标记为「不同角度，全部保留」的已审组
+ * - recentlyRemoved：最近下架且保留正文的条目，支持随时一键恢复
  */
 export async function GET() {
-const me = await currentUser();
+  const me = await currentUser();
   const userId = me?.id ?? null;
   if (!userId) return Response.json({ error: "Sign in to scan." }, { status: 401 });
 
-  const rows = await db()`
-    select a.article_id as id,
-           a.data->>'sourceUrl' as url,
-           a.data->>'title' as title,
-           a.data->>'addedAt' as added,
-           string_agg(coalesce(r->>'text',''), ' ') as fulltext,
-           coalesce(array_agg(distinct bb->>'src') filter (where bb->>'src' like '%twimg.com%'), '{}') as srcs,
-           md5(lower(regexp_replace(string_agg(coalesce(r->>'text',''), ' '), '\\s+', ' ', 'g'))) as th
-    from articles a
-    left join lateral jsonb_array_elements(a.doc->'blocks') bb on true
-    left join lateral jsonb_array_elements(bb->'runs') r on true
-    where a.user_id = ${userId} and a.deleted = false
-    group by a.article_id, url, title, added
-    order by added desc`;
+  await ensureDupSchema();
 
-  const items: (Item & { th: string; srcs: string[] })[] = rows.map((r) => ({
+  const [rows, hlRows, glRows, progRows, disRows, verRows, remRows] = await Promise.all([
+    db()`
+      select a.article_id as id,
+             a.data->>'sourceUrl' as url,
+             a.data->>'title' as title,
+             a.data->>'author' as author,
+             a.data->>'source' as source,
+             a.data->>'topic' as topic,
+             (a.data->>'addedAt')::bigint as added,
+             (a.data->>'words')::int as words,
+             coalesce(txt.body, '') as raw_text,
+             coalesce(med.srcs, '{}') as media_srcs,
+             coalesce(med.quotes, '{}') as quote_urls,
+             coalesce(lnk.hrefs, '{}') as hrefs
+      from articles a
+      left join lateral (
+        select left(string_agg(bt.line, E'\n\n' order by bt.ord), 3200) as body
+        from (
+          select bb.ord,
+                 string_agg(coalesce(r.val->>'text', ''), '' order by r.rord) as line
+          from jsonb_array_elements(coalesce(a.doc->'blocks', '[]'::jsonb)) with ordinality as bb(val, ord)
+          cross join lateral jsonb_array_elements(coalesce(bb.val->'runs', '[]'::jsonb)) with ordinality as r(val, rord)
+          where coalesce(bb.val->>'type', '') <> 'figure'
+          group by bb.ord
+        ) bt
+      ) txt on true
+      left join lateral (
+        select array_agg(bb->>'src') filter (where bb->>'src' is not null) as srcs,
+               array_agg(bb->>'quoteUrl') filter (where bb->>'quoteUrl' is not null) as quotes
+        from jsonb_array_elements(coalesce(a.doc->'blocks', '[]'::jsonb)) bb
+      ) med on true
+      left join lateral (
+        select array_agg(distinct r->>'href') filter (where r->>'href' is not null) as hrefs
+        from jsonb_array_elements(coalesce(a.doc->'blocks', '[]'::jsonb)) bb,
+             jsonb_array_elements(coalesce(bb->'runs', '[]'::jsonb)) r
+      ) lnk on true
+      where a.user_id = ${userId} and a.deleted = false
+      order by added desc nulls last`,
+    db()`
+      select article_id as id, count(*)::int as n
+      from highlights
+      where user_id = ${userId} and not deleted
+      group by article_id`,
+    db()`
+      select article_id as id, count(*)::int as n
+      from glosses
+      where user_id = ${userId} and not deleted
+      group by article_id`,
+    db()`
+      select id, (data->>'pct')::float as pct
+      from progress
+      where user_id = ${userId} and not deleted`,
+    db()`
+      select member_key
+      from dup_dismissals
+      where user_id = ${userId}`,
+    db()`
+      select group_hash, verdict, reason, keep_ids
+      from dup_verdicts
+      where user_id = ${userId} and prompt_version = ${DUP_PROMPT_VERSION}`,
+    db()`
+      select article_id as id,
+             data->>'title' as title,
+             data->>'author' as author,
+             data->>'sourceUrl' as url,
+             updated_at
+      from articles
+      where user_id = ${userId} and deleted = true and doc is not null
+      order by updated_at desc
+      limit 80`,
+  ]);
+
+  const hlMap = new Map<string, number>(hlRows.map((r) => [String(r.id), Number(r.n ?? 0)]));
+  const glMap = new Map<string, number>(glRows.map((r) => [String(r.id), Number(r.n ?? 0)]));
+  const progMap = new Map<string, number>(progRows.map((r) => [String(r.id), Number(r.pct ?? 0)]));
+  const dismissedKeys = new Set<string>(disRows.map((r) => String(r.member_key)));
+
+  const inputs: RawDupInput[] = rows.map((r) => {
+    const id = String(r.id);
+    return {
+      id,
+      url: String(r.url ?? ""),
+      title: String(r.title ?? ""),
+      author: String(r.author ?? ""),
+      source: String(r.source ?? ""),
+      topic: String(r.topic ?? ""),
+      addedAt: Number(r.added ?? 0),
+      words: Number(r.words ?? 0),
+      rawText: String(r.raw_text ?? ""),
+      mediaSrcs: Array.isArray(r.media_srcs) ? (r.media_srcs as string[]) : [],
+      quoteUrls: Array.isArray(r.quote_urls) ? (r.quote_urls as string[]) : [],
+      hrefs: Array.isArray(r.hrefs) ? (r.hrefs as string[]) : [],
+      highlights: hlMap.get(id) ?? 0,
+      glosses: glMap.get(id) ?? 0,
+      pct: progMap.get(id) ?? 0,
+    };
+  });
+
+  const report = buildDuplicateReport(inputs, dismissedKeys);
+
+  const cachedVerdicts: Record<string, CachedVerdict> = {};
+  for (const r of verRows) {
+    let keepIds: string[] | undefined;
+    if (r.keep_ids) {
+      try {
+        const parsed = JSON.parse(String(r.keep_ids));
+        if (Array.isArray(parsed)) keepIds = parsed.map(String);
+      } catch {}
+    }
+    cachedVerdicts[String(r.group_hash)] = {
+      verdict: String(r.verdict ?? ""),
+      reason: undash(String(r.reason ?? "")),
+      ...(keepIds ? { keepIds } : {}),
+    };
+  }
+
+  const recentlyRemoved: RemovedItem[] = remRows.map((r) => ({
     id: String(r.id),
-    url: String(r.url ?? ""),
-    title: String(r.title ?? ""),
-    opening: String(r.fulltext ?? "").replace(/\s+/g, " ").slice(0, 160),
-    addedAt: Number(r.added ?? 0),
-    th: String(r.th ?? ""),
-    srcs: Array.isArray(r.srcs) ? (r.srcs as string[]) : [],
+    title: undash(String(r.title || "（无标题）")),
+    author: undash(String(r.author || "")),
+    url: String(r.url || ""),
+    removedAt: new Date(r.updated_at as string | Date).toISOString(),
   }));
 
-  /** X 图媒体的稳定键：pbs.twimg.com/media/<key> 的 <key>（尺寸后缀剥离后同图同键） */
-  const mediaKey = (src: string): string | null => {
-    const m = /pbs\.twimg\.com\/media\/([\w-]+)/.exec(src);
-    return m?.[1] ?? null;
-  };
-  const isBlank = (it: Item) => !it.title || it.title === "（无正文）";
-
-  const groups: Group[] = [];
-
-  const byUrl = new Map<string, Item[]>();
-  for (const it of items) {
-    if (!it.url) continue;
-    const k = canonicalUrl(it.url);
-    (byUrl.get(k) ?? byUrl.set(k, []).get(k)!).push(it);
-  }
-  for (const g of byUrl.values()) if (g.length > 1) groups.push({ kind: "url", items: g });
-
-  const byText = new Map<string, Item[]>();
-  for (const it of items) {
-    if (!it.th || isBlank(it)) continue;
-    (byText.get(it.th) ?? byText.set(it.th, []).get(it.th)!).push(it);
-  }
-  for (const g of byText.values()) if (g.length > 1) groups.push({ kind: "text", items: g });
-
-  const byTitle = new Map<string, Item[]>();
-  for (const it of items) {
-    if (isBlank(it)) continue;
-    const k = it.title.toLowerCase().replace(/\s+/g, " ").trim();
-    if (k) (byTitle.get(k) ?? byTitle.set(k, []).get(k)!).push(it);
-  }
-  for (const g of byTitle.values()) if (g.length > 1) groups.push({ kind: "title", items: g });
-
-  // 媒体键：同一张 X 图片（键相同，尺寸/格式变体不同）被多条内容引用
-  const byMedia = new Map<string, Item[]>();
-  for (const it of items) {
-    const keys = new Set(it.srcs.map(mediaKey).filter(Boolean) as string[]);
-    for (const k of keys) (byMedia.get(k) ?? byMedia.set(k, []).get(k)!).push(it);
-  }
-  for (const g of byMedia.values()) {
-    if (g.length > 1) {
-      const groupedAlready = new Set(groups.flatMap((G) => G.items.map((i) => i.id)));
-      if (g.filter((i) => !groupedAlready.has(i.id)).length >= 2) groups.push({ kind: "media", items: g });
-    }
-  }
-
-  // 模糊层：只在标题（≥4 字符）间算重叠；已被上面任何组收编的成员 ≥2 个就跳过
-  const grouped = new Set<string>();
-  for (const g of groups) for (const it of g.items) grouped.add(it.id);
-  const fuzzyItems = items.filter((it) => !isBlank(it) && it.title.trim().length >= 4);
-  const tri = fuzzyItems.map((it) => trigrams(it.title));
-  const used = new Set<number>();
-  for (let i = 0; i < fuzzyItems.length; i++) {
-    if (used.has(i)) continue;
-    const cluster = [i];
-    for (let j = i + 1; j < fuzzyItems.length; j++) {
-      if (used.has(j)) continue;
-      if (overlapCoefficient(tri[i], tri[j]) >= 0.72) {
-        cluster.push(j);
-        used.add(j);
-      }
-    }
-    if (cluster.length > 1) {
-      used.add(i);
-      const members = cluster.map((k) => fuzzyItems[k]);
-      const already = members.filter((m) => grouped.has(m.id)).length;
-      if (already < 2) groups.push({ kind: "fuzzy", items: members });
-    }
-  }
-
-  for (const g of groups) g.items.sort((a, b) => a.addedAt - b.addedAt);
-  return Response.json({ ok: true, groups, scanned: items.length });
+  return Response.json({
+    ok: true,
+    ...report,
+    cachedVerdicts,
+    recentlyRemoved,
+  });
 }
 
-/** 合并：保留 keep，其余墓碑下架（划线批注跟随文章，随 sync 同步到所有设备）。 */
+/**
+ * 执行用户的去重决策：
+ * - resolve（默认）：保留 keep（支持多篇！），下架 drop（软删除墓碑，保留 doc 以供撤销恢复）；
+ *   若保留了 ≥2 篇（同题不同角度），同时把保留集写入 dup_dismissals 避免下次重复弹出。
+ * - dismiss：「不同角度，全部保留」——整组记入 dup_dismissals，下次扫描不再打扰。
+ * - undismiss：把已保留组移回待审列表。
+ * - restore：把误删/最近下架的文章一键恢复上架。
+ */
 export async function POST(req: Request) {
-const me = await currentUser();
+  const me = await currentUser();
   const userId = me?.id ?? null;
   if (!userId) return Response.json({ error: "Sign in first." }, { status: 401 });
-  let body: { keep?: string; drop?: string[] };
+
+  await ensureDupSchema();
+
+  let body: {
+    action?: "resolve" | "dismiss" | "undismiss" | "restore";
+    keep?: string | string[];
+    drop?: string[];
+    ids?: string[];
+    memberKey?: string;
+    note?: string;
+    allowDropAll?: boolean;
+  };
   try {
     body = await req.json();
   } catch {
     return Response.json({ error: "Body must be JSON." }, { status: 400 });
   }
-  const keep = String(body.keep ?? "");
-  const drop = (body.drop ?? []).map(String).filter((d) => d && d !== keep);
-  if (!keep || !drop.length) return Response.json({ error: "keep and drop are required." }, { status: 400 });
 
-  const owned = await db()`
-    select count(*)::int n from articles
-    where user_id = ${userId} and article_id = ${keep} and deleted = false`;
-  if (!owned[0].n) return Response.json({ error: "Keep target not found." }, { status: 404 });
+  const action = body.action ?? "resolve";
 
-  const r = await db()`
-    update articles set deleted = true, updated_at = now()
-    where user_id = ${userId} and article_id = any(${drop}) and deleted = false
-    returning article_id`;
-  return Response.json({ ok: true, dropped: r.length });
+  if (action === "dismiss") {
+    const key =
+      body.memberKey?.trim() ||
+      [...new Set((body.ids ?? []).map(String).filter(Boolean))].sort().join(",");
+    if (!key || !key.includes(",")) {
+      return Response.json({ error: "At least two items are required to dismiss a group." }, { status: 400 });
+    }
+    const note = undash(String(body.note ?? "")).slice(0, 200);
+    await db()`
+      insert into dup_dismissals (user_id, member_key, note)
+      values (${userId}, ${key}, ${note})
+      on conflict (user_id, member_key) do update set note = excluded.note, created_at = now()`;
+    return Response.json({ ok: true, memberKey: key });
+  }
+
+  if (action === "undismiss") {
+    const key = String(body.memberKey ?? "").trim();
+    if (!key) return Response.json({ error: "memberKey is required." }, { status: 400 });
+    await db()`
+      delete from dup_dismissals
+      where user_id = ${userId} and member_key = ${key}`;
+    return Response.json({ ok: true, memberKey: key });
+  }
+
+  if (action === "restore") {
+    const ids = [...new Set((body.ids ?? []).map(String).filter(Boolean))];
+    if (!ids.length) return Response.json({ error: "ids are required." }, { status: 400 });
+    const r = await db()`
+      update articles set deleted = false, updated_at = now()
+      where user_id = ${userId} and article_id = any(${ids}) and deleted = true
+      returning article_id`;
+    return Response.json({ ok: true, restored: r.map((x) => String(x.article_id)) });
+  }
+
+  // action === "resolve" (supports single keep string for legacy callers OR string[] for multi-keep)
+  const rawKeep = Array.isArray(body.keep) ? body.keep : body.keep ? [body.keep] : [];
+  const keepIds = [...new Set(rawKeep.map(String).filter(Boolean))];
+  const keepSet = new Set(keepIds);
+  const dropIds = [...new Set((body.drop ?? []).map(String).filter((d) => d && !keepSet.has(d)))];
+
+  if (!body.allowDropAll && !keepIds.length) {
+    return Response.json({ error: "Select at least one item to keep." }, { status: 400 });
+  }
+  if (!dropIds.length && keepIds.length < 2) {
+    return Response.json({ error: "Nothing to remove or dismiss." }, { status: 400 });
+  }
+
+  if (keepIds.length > 0) {
+    const owned = await db()`
+      select count(*)::int as n from articles
+      where user_id = ${userId} and article_id = any(${keepIds}) and deleted = false`;
+    if (!owned[0]?.n) {
+      return Response.json({ error: "Keep target not found." }, { status: 404 });
+    }
+  }
+
+  let dropped: string[] = [];
+  if (dropIds.length > 0) {
+    const r = await db()`
+      update articles set deleted = true, updated_at = now()
+      where user_id = ${userId} and article_id = any(${dropIds}) and deleted = false
+      returning article_id`;
+    dropped = r.map((x) => String(x.article_id));
+  }
+
+  // When the reader chose to keep 2+ items from the group ("different angles"),
+  // remember the surviving subset so it does not immediately re-appear on the next scan.
+  let dismissedKey: string | null = null;
+  if (keepIds.length >= 2) {
+    dismissedKey = [...keepIds].sort().join(",");
+    await db()`
+      insert into dup_dismissals (user_id, member_key, note)
+      values (${userId}, ${dismissedKey}, 'kept-multiple')
+      on conflict (user_id, member_key) do update set created_at = now()`;
+  }
+
+  return Response.json({ ok: true, dropped: dropped.length, droppedIds: dropped, dismissedKey });
 }

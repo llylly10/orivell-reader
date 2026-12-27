@@ -24,3 +24,6 @@ _neon_backup_*.json
 
 # machine-specific NDK linker paths — won't build anywhere but this machine
 .cargo/
+
+# local Neo4j graph index (derived data, ~300MB with logs)
+.neo4j/

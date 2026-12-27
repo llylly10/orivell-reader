@@ -21,9 +21,9 @@ const SIZE = 640;
  */
 export const COVER_USD = 0.02;
 
-const IMAGE_BASE = process.env.AI_IMAGE_BASE_URL?.trim().replace(/\/+$/, "") ?? "";
-const IMAGE_KEY = process.env.AI_IMAGE_API_KEY?.trim() ?? "";
-const IMAGE_MODEL = process.env.AI_IMAGE_MODEL?.trim() ?? "";
+const imageBase = () => process.env.AI_IMAGE_BASE_URL?.trim().replace(/\/+$/, "") ?? "";
+const imageKey = () => process.env.AI_IMAGE_API_KEY?.trim() ?? "";
+const imageModelEnv = () => process.env.AI_IMAGE_MODEL?.trim() ?? "";
 
 export async function paintCover(req: {
   scene: string;
@@ -37,13 +37,14 @@ export async function paintCover(req: {
   // 三件套的优先级：浏览器（添加密钥）> 服务端图像专用 env > Together 默认。
   // 浏览器给了专用 key 时只发专用 key——不把主密钥发往另一个服务商。
   const browserBase = req.baseUrl?.trim().replace(/\/+$/, "") ?? "";
-  const base = browserBase || IMAGE_BASE || "https://api.together.xyz";
+  const sImgBase = imageBase();
+  const base = browserBase || sImgBase || "https://api.together.xyz";
   const isTogether = /together\.xyz/.test(base);
-  const imageModel = req.imageModel?.trim() || IMAGE_MODEL || DEFAULT_MODEL;
-  const sameAsMain = !browserBase && !IMAGE_BASE;
+  const imageModel = req.imageModel?.trim() || imageModelEnv() || DEFAULT_MODEL;
+  const sameAsMain = !browserBase && !sImgBase;
   const key = sameAsMain
     ? req.apiKey?.trim() || process.env.TOGETHER_API_KEY || ""
-    : req.apiKey?.trim() || (IMAGE_BASE ? IMAGE_KEY : "") || "";
+    : req.apiKey?.trim() || (!browserBase && sImgBase ? imageKey() : "") || "";
   if (!key && !isTogether) return { ok: false, error: "No API key for the image provider." };
 
   const prompt = `Editorial risograph print. ${req.scene.replace(/\.?$/, ".")} Two-colour palette of ${shelfDef(req.topic).inks} ink on warm cream paper filling the whole image, grain and halftone texture, mid-century book-cover illustration, wordless, no lettering, no border.`;

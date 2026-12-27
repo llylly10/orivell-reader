@@ -1,6 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import Script from "next/script";
-import { Atkinson_Hyperlegible_Next, Literata, Newsreader, Schibsted_Grotesk } from "next/font/google";
+import { Atkinson_Hyperlegible_Next, Courier_Prime, Literata, Newsreader, Schibsted_Grotesk } from "next/font/google";
 import { BOOT_SCRIPT } from "@/lib/settings";
 import "./globals.css";
 import { InlineScript } from "@/components/ui/InlineScript";
@@ -46,6 +46,15 @@ const legible = Atkinson_Hyperlegible_Next({
   adjustFontFallback: false,
 });
 
+const typewriter = Courier_Prime({
+  subsets: ["latin", "latin-ext"],
+  weight: ["400", "700"],
+  style: ["normal", "italic"],
+  variable: "--nf-typewriter",
+  display: "swap",
+  preload: false,
+});
+
 const DESCRIPTION = "Explore ideas, deeply. Highlight any line and ask it anything. An open model writes the answer in the margin, beside the words, citing the paragraphs it used.";
 
 export const metadata: Metadata = {
@@ -67,7 +76,7 @@ export const viewport: Viewport = {
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
   const me = await currentUser();
   return (
-    <html lang="en" className={`${serif.variable} ${sans.variable} ${book.variable} ${legible.variable}`} suppressHydrationWarning>
+    <html lang="en" className={`${serif.variable} ${sans.variable} ${book.variable} ${legible.variable} ${typewriter.variable}`} suppressHydrationWarning>
       <head>
         <InlineScript html={BOOT_SCRIPT} />
       </head>

@@ -61,7 +61,7 @@ const me = await currentUser();
     where a.user_id = ${userId} and a.deleted = false
       and not exists (select 1 from entities e where e.user_id = ${userId} and e.article_id = a.article_id)
     order by a.data->>'addedAt' desc nulls last
-    limit 20`;
+    limit 8`;
 
   let extracted = 0;
   for (const r of rows) {

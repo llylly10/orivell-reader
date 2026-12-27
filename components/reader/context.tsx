@@ -2,6 +2,15 @@
 
 import { createContext, useContext, useEffect, useState } from "react";
 import type { DocIndex } from "@/lib/doc";
+import type { NoteMode } from "@/lib/settings";
+import type { Anchor } from "@/lib/store";
+
+export type NoteEditRequest = {
+  anchor: Anchor;
+  highlightId?: string;
+  initialDraft?: string;
+  forceMode?: NoteMode;
+};
 
 export type ReaderApi = {
   ix: DocIndex;
@@ -10,6 +19,8 @@ export type ReaderApi = {
   jumpToBlock: (blockId: string, opts?: { flash?: boolean }) => void;
   /** Show a floating preview of a paragraph next to a citation chip. */
   peek: (n: number | null, rect?: DOMRect) => void;
+  /** Open the note editor for a passage or existing highlight in classic or typewriter mode. */
+  openNoteEditor: (req: NoteEditRequest) => void;
 };
 
 export const ReaderContext = createContext<ReaderApi | null>(null);

@@ -93,6 +93,12 @@ function snapshot(): Snapshot {
 /** Pages that want arrivals as they happen, and how to tell the running sync. */
 let watchers = 0;
 let poke: (() => void) | null = null;
+let pokeNow: (() => void) | null = null;
+
+/** Trigger an immediate pull+push cycle after a server-side shelf mutation (e.g. duplicate merge/restore). */
+export function syncNow(): void {
+  pokeNow?.();
+}
 
 /**
  * How often a page that is watching the shelf pulls.
@@ -363,6 +369,10 @@ export function startSync(userId: string) {
   document.addEventListener("visibilitychange", onVisible);
   const ticker = setInterval(() => watchers && pullIfStale(WATCH_MS - 1000), WATCH_MS);
   poke = () => pullIfStale(3000);
+  pokeNow = () => {
+    lastPull = Date.now();
+    sync();
+  };
 
   lastPull = Date.now();
   sync();
@@ -381,6 +391,7 @@ export function startSync(userId: string) {
       if (timer) clearTimeout(timer);
       clearInterval(ticker);
       poke = null;
+      pokeNow = null;
       document.removeEventListener("visibilitychange", onVisible);
     },
   };

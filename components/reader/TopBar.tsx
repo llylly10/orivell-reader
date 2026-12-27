@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { Keyboard, NotebookPen } from "lucide-react";
+import { BookOpen, Keyboard, NotebookPen, ScrollText } from "lucide-react";
 import { Account } from "@/components/account/Account";
 import { Lockup } from "@/components/brand/Gloss";
 import { KeyMenu } from "@/components/ui/KeyMenu";
@@ -9,22 +9,32 @@ import { ListenButton } from "./Listen";
 import { RelatedMenu } from "./RelatedMenu";
 import { SettingsMenu } from "@/components/ui/SettingsMenu";
 import { barBtn } from "@/components/ui/Popover";
+import { applySettings } from "@/lib/settings";
+import { briefInLang, resolveBriefLang } from "@/lib/brief";
 import { useGlosses, useHighlights, useStore } from "@/lib/store";
-import { useT } from "@/lib/lang-context";
+import { useLang } from "@/lib/lang-context";
 import { useReader } from "./context";
 
 export function TopBar({ currentN, pastTitle, listenFrom }: { currentN: number | null; pastTitle: boolean; listenFrom: () => string | null }) {
   const { ix, jumpTo } = useReader();
-  const t = useT();
+  const { lang, t } = useLang();
   const [hidden, setHidden] = useState(false);
   const [scrolledUp, setScrolledUp] = useState(false);
   const [peek, setPeek] = useState(false);
   const [scrolled, setScrolled] = useState(false);
   const focusMode = useStore((s) => s.focusMode);
+  const readMode = useStore((s) => s.settings.readMode);
+  const setSettings = useStore((s) => s.setSettings);
   const barRef = useRef<HTMLSpanElement>(null);
+  const toggleReadMode = () => {
+    const next = readMode === "book" ? "scroll" : "book";
+    setSettings({ readMode: next });
+    applySettings(useStore.getState().settings);
+  };
   const notebookOpen = useStore((s) => s.notebookOpen);
   const setUI = useStore((s) => s.setUI);
   const brief = useStore((s) => s.briefs[ix.article.id]);
+  const briefLang = useStore((s) => s.briefLang);
   const count = useGlosses(ix.article.id).length + useHighlights(ix.article.id).length;
 
   // Tuck away while reading down, come back the moment the reader scrolls up.
@@ -77,8 +87,9 @@ export function TopBar({ currentN, pastTitle, listenFrom }: { currentN: number |
 
   const section = (() => {
     if (brief?.status !== "ready" || currentN === null) return null;
+    const view = briefInLang(brief.data, resolveBriefLang(brief.data, briefLang ?? lang));
     let s: { title: string; start: number } | null = null;
-    for (const x of brief.data.sections) if (x.start <= currentN) s = x;
+    for (const x of view.sections) if (x.start <= currentN) s = x;
     return s;
   })();
 
@@ -119,6 +130,17 @@ export function TopBar({ currentN, pastTitle, listenFrom }: { currentN: number |
         </div>
 
         <nav aria-label={t("read.askWhole")} className="flex items-center gap-1">
+          <button
+            type="button"
+            className={`${barBtn} ${readMode === "book" ? "bg-sunk text-ink" : ""}`}
+            onClick={toggleReadMode}
+            aria-pressed={readMode === "book"}
+            aria-label={readMode === "book" ? t("read.scrollModeTip") : t("read.bookModeTip")}
+            data-tip={readMode === "book" ? t("read.scrollModeTip") : t("read.bookModeTip")}
+            data-tip-kbd="M"
+          >
+            {readMode === "book" ? <ScrollText size={16} strokeWidth={1.8} /> : <BookOpen size={16} strokeWidth={1.8} />}
+          </button>
           <span className="hidden sm:block">
             <button type="button" className={barBtn} onClick={() => setUI({ shortcutsOpen: true })} aria-label={t("topbar.shortcuts")} data-tip={t("topbar.shortcuts")} data-tip-kbd="?">
               <Keyboard size={17} strokeWidth={1.8} />

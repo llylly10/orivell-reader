@@ -3,7 +3,7 @@
 import { useViewer } from "@/lib/viewer";
 import { useRouter } from "next/navigation";
 import { startTransition, useCallback, useEffect, useMemo, useRef, useState, ViewTransition } from "react";
-import { ChevronLeft, ChevronRight, LayoutGrid, Library as LibraryIcon, PencilLine, Plus, Search, Share2, Trash2, X } from "lucide-react";
+import { BookCopy, ChevronLeft, ChevronRight, LayoutGrid, Library as LibraryIcon, PencilLine, Plus, Search, Share2, Trash2, X } from "lucide-react";
 import { TopBar } from "@/components/ui/TopBar";
 import { readingMinutes, tidyTitle, wordCount } from "@/lib/article";
 import { forgetCover, paintAll } from "@/lib/covers";
@@ -19,13 +19,14 @@ import { AddButton, AddPanel, type AddTab } from "./AddPanel";
 import { Arrivals, type Wave } from "./Arrivals";
 import { Glyph } from "./Book";
 import { BookOpen, type Origin } from "./BookOpen";
+import { CoverWall } from "./CoverWall";
 import { Shelf } from "./Shelf";
 import { Starter } from "./Starter";
 import { TopicGrid, TopicPage } from "./Topics";
 import { useT, useLang } from "@/lib/lang-context";
 import { topicName } from "@/lib/i18n";
 
-type View = "shelf" | "topics";
+type View = "shelf" | "covers" | "topics";
 
 const SEEN_KEY = "gloss:library-seen";
 /** Samples stay on the shelf until it has this many texts of your own, or for good once opened, unless taken off. */
@@ -228,7 +229,7 @@ export function Library() {
       setView(to.view);
       setTopic(to.topic ?? null);
       setQ("");
-      if (to.view === "shelf") setTag(null);
+      if (to.view === "shelf" || to.view === "covers") setTag(null);
     });
     window.scrollTo({ top: 0, behavior: "instant" as ScrollBehavior });
   }, []);
@@ -351,7 +352,10 @@ export function Library() {
             <a href="/graph" aria-label={t("graph.title")} data-tip={t("graph.title")} className="grid size-8 place-items-center rounded-full text-ink-3 transition-colors hover:bg-sunk hover:text-ink">
               <Share2 size={15} strokeWidth={1.8} aria-hidden />
             </a>
-            {view === "shelf" && (
+            <a href="/duplicates" aria-label={t("dup.navTitle")} data-tip={t("dup.navTitle")} className="grid size-8 place-items-center rounded-full text-ink-3 transition-colors hover:bg-sunk hover:text-ink">
+              <BookCopy size={15} strokeWidth={1.8} aria-hidden />
+            </a>
+            {(view === "shelf" || view === "covers") && (
               <div className="lib-sort" role="radiogroup" aria-label={t("lib.arrangeBy")}>
                 <span className="px-2 text-[12.5px] text-ink-4 max-md:hidden">{t("lib.arrangeBy")}</span>
                 {SORTS.map((s) => (
@@ -364,7 +368,7 @@ export function Library() {
           </div>
         )}
 
-        {view === "shelf" && !T && (
+        {(view === "shelf" || view === "covers") && !T && (
           <>
             <ChipRow label={t("lib.filter")}>
               <Chip on={!only && !tag} onClick={() => (setOnly(null), setTag(null))}>
@@ -459,19 +463,28 @@ export function Library() {
                 }
                 onOpen={(b, el) => setOpen({ id: b.id, origin: { el, kind: "cover" } })}
               />
-            ) : view === "shelf" ? (
+            ) : view === "shelf" || view === "covers" ? (
               <>
-                {hydrated && (
-                  <Shelf
-                    books={sorted}
-                    shown={shown}
-                    sort={sort}
-                    openId={open?.id ?? null}
-                    fresh={fresh}
-                    onOpen={(b, el) => setOpen({ id: b.id, origin: { el, kind: "spine" } })}
-                    onLabel={sort === "topic" ? (k) => go({ view: "topics", topic: k }) : undefined}
-                  />
-                )}
+                {hydrated &&
+                  (view === "shelf" ? (
+                    <Shelf
+                      books={sorted}
+                      shown={shown}
+                      sort={sort}
+                      openId={open?.id ?? null}
+                      fresh={fresh}
+                      onOpen={(b, el) => setOpen({ id: b.id, origin: { el, kind: "spine" } })}
+                      onLabel={sort === "topic" ? (k) => go({ view: "topics", topic: k }) : undefined}
+                    />
+                  ) : (
+                    <CoverWall
+                      books={sorted}
+                      shown={shown}
+                      openId={open?.id ?? null}
+                      fresh={fresh}
+                      onOpen={(b, el) => setOpen({ id: b.id, origin: { el, kind: "cover" } })}
+                    />
+                  ))}
                 {hydrated && shown.size === 0 && books.length > 0 && (
                   <p className="py-6 text-center text-[14px] text-ink-3">
                     {only && shelfDef(only, prefs.customShelves).custom && !q ? (
@@ -484,7 +497,7 @@ export function Library() {
                 {hydrated && own.length < SAMPLES_UNTIL ? (
                   <Starter count={own.length} signedIn={Boolean(id)} onAdd={setAdding} />
                 ) : (
-                  hydrated && <p className="lib-hint">{t("lib.clickSpine")}</p>
+                  hydrated && <p className="lib-hint">{view === "covers" ? t("lib.clickCover") : t("lib.clickSpine")}</p>
                 )}
               </>
             ) : (
@@ -640,6 +653,9 @@ function ViewSwitch({ view, onChange }: { view: View; onChange: (v: View) => voi
       <span className="lib-switch-pill" aria-hidden />
       <button type="button" role="radio" aria-checked={view === "shelf"} onClick={() => onChange("shelf")}>
         <LibraryIcon size={15} /> {t("lib.shelf")}
+      </button>
+      <button type="button" role="radio" aria-checked={view === "covers"} onClick={() => onChange("covers")}>
+        <BookCopy size={15} /> {t("lib.coversView")}
       </button>
       <button type="button" role="radio" aria-checked={view === "topics"} onClick={() => onChange("topics")}>
         <LayoutGrid size={15} /> {t("lib.topicsView")}

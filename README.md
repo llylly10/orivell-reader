@@ -6,15 +6,14 @@
 
 <p align="center">
   中文优先的个人阅读库。粘贴链接、PDF 或一段文字，划住任意一句提问，答案写在页边的空白处。<br>
-  Fork 自 <a href="https://github.com/Nutlope/gloss">Nutlope/gloss</a>，重做了中文界面、账号体系、翻译与知识图谱。
+  支持滚动与 3D 书本翻页双阅读模式、中英双语摘要、全篇翻译、重复条目整理与 3D 知识图谱。
 </p>
 
 <p align="center">
   <a href="#功能">功能</a> ·
   <a href="#快速开始">快速开始</a> ·
   <a href="#环境变量">环境变量</a> ·
-  <a href="#目录结构">目录结构</a> ·
-  <a href="#与上游-gloss-的差异">与上游差异</a>
+  <a href="#目录结构">目录结构</a>
 </p>
 
 ---
@@ -41,21 +40,23 @@
 - 三种入口：粘贴链接抓正文、打开本地 PDF、直接粘贴一段文字
 - PDF 在浏览器里解析（`liteparse` WASM，文件不出本机）；扫描版或难解析的页面可走 `pdf-careful`（可接 LlamaParse）
 - 划词提问：选住任意一句，答案以批注形式写在该段右侧，带原文引用；追问也留在这条批注里
-- 按 `/` 问整篇，按 `B` 看摘要，按 `F` 进专注模式
+- 按 `/` 问整篇，按 `B` 看双语摘要（一次生成中英双语，`中文 / EN` 一键秒切，顶栏与侧边目录联动），按 `F` 进专注模式，按 `M` 切换滚动 / 3D 书本翻页模式
+- 3D 书本阅读模式：真实纸张、灯光、装帧切换与丝带书签
+- 打字机笔记：沉浸式记录与拟真打字音效
 - 划词翻译 + 全篇逐段翻译（三种排版可选），原文/译文随时切
-- 朗读（TTS）、字号字体与纸色（纸/棕/雪/夜）切换
+- 朗读（TTS）、字号字体与纸色（纸/棕/雪/夜/墨）切换
 
 **整理**
 
-- 书架以"书脊"呈现，按主题归架；支持自建书架、按主题/最近/颜色/长度排列
-- 主题与封面自动抓取，重复条目会提示合并
+- 书架支持「书脊」与「封面墙」视图，按主题归架；支持自建书架、按主题/最近/颜色/长度排列
+- 主题与封面自动抓取；独立的重复与多角度整理工作台（`/duplicates`），支持 AI 辅助判定、保留不同视角与一键撤销
 - 今日高亮回顾：每天回看你划过的地方
 
 **图谱**
 
 - 从文章里抽实体（人、机构、概念），按共现建图，Louvain 划分社群
-- 视图：星系图 / 实体目录 / 邻域 / 引用 / 同作者
-- 语义相关推荐（需要 embeddings 表；没建则静默跳过，其余信号照常）
+- 3D 交互式知识图谱：星系 / 实体 / 局部邻域视图，支持全局搜索、路径探索与节点详情抽屉
+- 可选接入 Neo4j 图数据库加速多跳路径与共现查询；语义相关推荐支持独立嵌入模型配置（`AI_EMBED_*`）
 
 **同步与账号**
 
@@ -103,6 +104,8 @@ npm run dev                    # http://127.0.0.1:3100
 | `RESEND_API_KEY` / `RESEND_FROM` | 否 | 找回密码邮件。不配则走服务端手动重置 |
 | `CRON_SECRET` | 否 | 保护每日回顾的定时接口 |
 | `AI_VISION_*` / `AI_IMAGE_*` | 否 | 扫描页看图、封面图生成，不配则跳过 |
+| `AI_EMBED_*` | 否 | 独立向量嵌入端点（`AI_EMBED_BASE_URL` / `KEY` / `MODEL`），不配时回落主通道 |
+| `NEO4J_*` | 否 | 可选 Neo4j 图数据库（`NEO4J_URI` / `USER` / `PASSWORD` / `DATABASE`），用于加速图谱多跳路径与共现查询 |
 | `GLOSS_CNSPIDER_URL` | 否 | MediaCrawler sidecar 地址，默认 `http://127.0.0.1:8899` |
 
 ## 常用命令
@@ -123,24 +126,29 @@ npm run dev                    # http://127.0.0.1:3100
 ```
 app/                 页面与 API 路由
   page.tsx           首页：粘贴链接 / 打开 PDF / 粘贴文字
-  library/           书架
-  read/[id]/         阅读器
-  graph/             知识图谱
-  api/               ask、brief、translate-article、speak、sync、graph、
+  library/           书架（书脊 / 封面墙）
+  duplicates/        重复与多角度整理工作台
+  read/[id]/         阅读器（滚动模式 / 3D 书本翻页模式）
+  graph/             3D 知识图谱
+  api/               ask、brief、translate-article、speak、sync、graph（含 paths / related）、
                      shelve、covers、duplicates、import、auth、cron/daily-review…
   mcp/[token]/       Agent 接入端点
 components/
-  reader/            正文、页边（Margin）、批注块、选区与锚点
+  reader/            正文、页边（Margin）、双语摘要（Brief）、3D 书本阅读器（BookReader）、打字机笔记（TypewriterNote）
   library/ graph/ landing/ account/ ui/ brand/
 lib/
   store.ts sync.ts   本地状态与跨设备同步（改之前先读文件头注释）
   anchor.ts          划词锚点的坐标格式，横跨阅读器、导出、复习、MCP
-  db.ts              Neon HTTP 驱动，表名只从 COLLECTIONS 白名单来
+  brief.ts           中英双语摘要数据结构与解析
+  duplicates.ts      重复与多角度聚合判定逻辑
+  neo4j.ts           Neo4j 图数据库适配
+  db.ts              Postgres 驱动，表名只从 COLLECTIONS 白名单来
   auth.ts session.ts 自建账号与会话
-  together.ts models.ts 模型调用与可选模型表
+  together.ts models.ts 模型调用与多通道适配
   i18n.ts            en / zh 两套文案，en 是源，zh 缺的键回退英文
-  graph 相关         apply-entities / classify-all / louvain 脚本在 scripts/
+  graph 相关         graph-up / graph-sync / apply-entities / classify-all / louvain 脚本在 scripts/
 db/schema.sql        同步的表结构（jsonb + 墓碑）
+vendor/folio/        3D 翻书渲染引擎与材质资源（public/folio-assets/）
 content/             三篇公有领域样文
 scripts/             迁移、导入、审计、端到端验证
 tests/               node --test
@@ -175,4 +183,4 @@ docs/                数据库接入、登录接入、账号方案，以及 READ
 
 ## 致谢
 
-上游是 [Nutlope/gloss](https://github.com/Nutlope/gloss)（[usegloss.io](https://usegloss.io)）：页边批注的交互、锚点格式、书架动画都来自那里，这一版在它的骨架上做了中文化与本地化改造。样文来自 Project Gutenberg，属公有领域。
+内置公有领域样文来自 Project Gutenberg。

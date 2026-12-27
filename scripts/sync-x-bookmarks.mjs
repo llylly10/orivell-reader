@@ -35,13 +35,13 @@ if (prev.running && Date.now() - (prev.at ?? 0) < 30 * 60_000) {
 }
 
 if (!PY) {
-  status({ running: false, error: "找不到 Python 解释器——装一个 venv 到 gloss-library/.venv，或用 GLOSS_PY 环境变量指定。", step: "fetch" });
+  status({ running: false, done: false, lines: [], error: "找不到 Python 解释器 - 装一个 venv 到 gloss-library/.venv，或用 GLOSS_PY 环境变量指定。", step: "fetch" });
   console.log("找不到 Python 解释器。");
   process.exit(1);
 }
 
 if (!existsSync(`${GL}/.x_token`)) {
-  status({ running: false, error: "缺少 .x_token 凭证——先跑一次 fetch-x.bat 或 save_token.py 生成。", step: "fetch" });
+  status({ running: false, done: false, lines: [], error: "缺少 .x_token 凭证 - 先跑一次 fetch-x.bat 或 save_token.py 生成。", step: "fetch" });
   console.log("缺少 .x_token。");
   process.exit(1);
 }
@@ -71,19 +71,19 @@ const why = (r) => (r.tail.length ? r.tail.slice(-2).join(" ") : "子进程没�
 
 let r = await run("fetch", [PY, "scripts/fetch_bookmarks.py"], GL);
 if (r.code !== 0) {
-  status({ running: false, error: `拉取书签失败：${why(r)}` });
+  status({ running: false, done: false, error: `拉取书签失败：${why(r)}` });
   process.exit(1);
 }
 
 r = await run("sqlite", [PY, "scripts/import_bookmarks_json.py", "bookmarks_raw.json"], GL);
 if (r.code !== 0) {
-  status({ running: false, error: `写入 gloss-library 失败：${why(r)}` });
+  status({ running: false, done: false, error: `写入 gloss-library 失败：${why(r)}` });
   process.exit(1);
 }
 
 r = await run("neon", [process.execPath, "--experimental-sqlite", "scripts/import-x-bookmarks.js"], GU, { GLOSS_USER_ID: USER_ID });
 if (r.code !== 0) {
-  status({ running: false, error: `推送到 Neon 失败：${why(r)}` });
+  status({ running: false, done: false, error: `推送到 Neon 失败：${why(r)}` });
   process.exit(1);
 }
 

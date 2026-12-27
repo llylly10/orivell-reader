@@ -1,21 +1,40 @@
-import { BRIEF_TASK, systemFor, type DocPayload } from "@/lib/prompts";
+import { BRIEF_TASK, briefTranslateMessages, systemFor, type DocPayload } from "@/lib/prompts";
 import { completeJSON, DEFAULT_MODEL, isModelKey, usingCustomAI } from "@/lib/together";
-import { undash, type BriefData } from "@/lib/article";
+import { mergeBriefTranslation, normalizeBriefData, type BriefData, type BriefLang } from "@/lib/brief";
 import { chargeFree, checkFree, estimateUsd, needKey } from "@/lib/quota";
 import { MODELS } from "@/lib/models";
 
 export const runtime = "nodejs";
 export const maxDuration = 120;
 
+type Body = {
+  apiKey?: string;
+  model?: string;
+  modelName?: string;
+  baseUrl?: string;
+  doc?: DocPayload;
+  /** Backfill translation for a legacy single-language brief already cached on the shelf. */
+  sourceBrief?: BriefData;
+  targetLang?: BriefLang;
+};
+
 export async function POST(req: Request) {
-  let body: { apiKey?: string; model?: string; modelName?: string; baseUrl?: string; doc?: DocPayload };
+  let body: Body;
   try {
     body = await req.json();
   } catch {
     return Response.json({ error: "Body must be JSON." }, { status: 400 });
   }
+
+  const isTranslate = Boolean(
+    body.sourceBrief &&
+      typeof body.sourceBrief.gist === "string" &&
+      body.sourceBrief.gist.trim().length > 0 &&
+      (body.targetLang === "en" || body.targetLang === "zh")
+  );
+
   const doc = body.doc;
-  if (!doc?.title || !Array.isArray(doc.paras) || doc.paras.length === 0) {
+  if (!isTranslate && (!doc?.title || !Array.isArray(doc.paras) || doc.paras.length === 0)) {
     return Response.json({ error: "doc is required." }, { status: 400 });
   }
 
@@ -23,15 +42,39 @@ export async function POST(req: Request) {
   // A gloss of the whole text spends from the same free allowance.
   let free: Awaited<ReturnType<typeof checkFree>> | null = null;
   if (!apiKey) {
-    if (!usingCustomAI() && !process.env.TOGETHER_API_KEY) return needKey(null);
-    if (!usingCustomAI()) {
+    if (!usingCustomAI() && !body.baseUrl && !process.env.TOGETHER_API_KEY) return needKey(null);
+    if (!usingCustomAI() && !body.baseUrl) {
       free = await checkFree(req);
       if (!free.ok) return needKey(free);
     }
   }
 
   const model = isModelKey(body.model) ? body.model : DEFAULT_MODEL;
-  const result = await completeJSON<BriefData>({
+
+  if (isTranslate && body.sourceBrief && (body.targetLang === "en" || body.targetLang === "zh")) {
+    const src = body.sourceBrief;
+    const targetLang = body.targetLang;
+    const result = await completeJSON<unknown>({
+      model,
+      apiKey,
+      modelName: body.modelName,
+      baseUrl: body.baseUrl,
+      signal: req.signal,
+      thinking: false,
+      maxTokens: 2400,
+      messages: briefTranslateMessages(src, targetLang),
+    });
+    if (free) {
+      const chars = JSON.stringify(src).length;
+      await chargeFree(free.subject, result.ok ? result.usage.costUsd : estimateUsd(chars, MODELS[model].inPerM));
+    }
+    if (!result.ok) return Response.json({ error: result.error }, { status: 502 });
+    const brief = mergeBriefTranslation(src, result.data, targetLang);
+    return Response.json({ brief, usage: result.usage, model }, { headers: free ? { "X-Free-Left": free.left.toFixed(3) } : undefined });
+  }
+
+  const fullDoc = doc!;
+  const result = await completeJSON<unknown>({
     model,
     apiKey,
     modelName: body.modelName,
@@ -43,35 +86,18 @@ export async function POST(req: Request) {
     thinking: true,
     maxTokens: 16000,
     messages: [
-      { role: "system", content: systemFor(doc) },
+      { role: "system", content: systemFor(fullDoc) },
       { role: "user", content: BRIEF_TASK },
     ],
   });
   if (free) {
-    const chars = doc.paras.reduce((a, p) => a + (p.text?.length ?? 0), 0);
+    const chars = fullDoc.paras.reduce((a, p) => a + (p.text?.length ?? 0), 0);
     await chargeFree(free.subject, result.ok ? result.usage.costUsd : estimateUsd(chars, MODELS[model].inPerM));
   }
   if (!result.ok) return Response.json({ error: result.error }, { status: 502 });
 
   // Keep only well-formed, in-range items so the UI never links to nothing.
-  const valid = new Set(doc.paras.map((p) => p.n));
-  const d = result.data;
-  // The shared system prompt asks glosses to ==mark== their answer; a brief has no use for it.
-  const clean = (t: string) => undash(t).replace(/==/g, "");
-  const cited = (list: unknown, max: number) =>
-    (Array.isArray(list) ? (list as { text?: unknown; cite?: unknown }[]) : [])
-      .filter((c): c is { text: string; cite?: unknown } => Boolean(c) && typeof c.text === "string" && c.text.trim().length > 0)
-      .map((c) => ({ text: clean(c.text), cite: valid.has(Number(c.cite)) ? Number(c.cite) : 0 }))
-      .slice(0, max);
-  const brief: BriefData = {
-    gist: clean(String(d.gist ?? "")),
-    claims: cited(d.claims, 6),
-    caveats: cited(d.caveats, 4),
-    sections: (Array.isArray(d.sections) ? d.sections : [])
-      .filter((s) => s && typeof s.title === "string" && valid.has(Number(s.start)))
-      .map((s) => ({ title: clean(s.title), start: Number(s.start) }))
-      .sort((a, b) => a.start - b.start)
-      .slice(0, 10),
-  };
+  const valid = new Set(fullDoc.paras.map((p) => p.n));
+  const brief: BriefData = normalizeBriefData(result.data, valid);
   return Response.json({ brief, usage: result.usage, model }, { headers: free ? { "X-Free-Left": free.left.toFixed(3) } : undefined });
 }

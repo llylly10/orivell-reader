@@ -2,23 +2,24 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ArrowUpRight, Languages, X } from "lucide-react";
+import { ArrowUpRight, Check, Languages, Type, X } from "lucide-react";
 import { blockEl, selectBlock, spanIn } from "@/lib/anchor";
-import { displayArticle, isHeading, readingMinutes, titleClass, type Article } from "@/lib/article";
+import { displayArticle, isHeading, readingMinutes, titleClass, undash, type Article } from "@/lib/article";
 import { ARTICLE_QUESTIONS } from "@/lib/actions";
 import { SAMPLE_QUESTIONS } from "@/lib/samples";
 import { fetchBrief, loadTranslation, translateArticle, type ArticleTranslation } from "@/lib/ask";
 import { indexArticle } from "@/lib/doc";
 import { fetchText } from "@/lib/sync";
-import { loadDoc, useGlosses, useHighlights, useStore, type Anchor } from "@/lib/store";
+import { loadDoc, uid, useGlosses, useHighlights, useStore, type Anchor } from "@/lib/store";
 import { applySettings } from "@/lib/settings";
 import { useT } from "@/lib/lang-context";
 import { GlossWordmark } from "@/components/brand/Gloss";
 import { Block, type Mark } from "./Block";
+import { BookReader } from "./BookReader";
 import { Brief } from "./Brief";
 import { CarefulRead } from "./CarefulRead";
 import { Composer, type ComposerHandle } from "./Composer";
-import { ReaderContext, useMedia, useReader, type ReaderApi } from "./context";
+import { ReaderContext, useMedia, useReader, type NoteEditRequest, type ReaderApi } from "./context";
 import { GlossCard } from "./GlossCard";
 import { Lens, type OpenHighlight } from "./Lens";
 import { ListenBar } from "./Listen";
@@ -28,6 +29,7 @@ import { Notebook } from "./Notebook";
 import { Peek, Shortcuts, Toast } from "./Overlays";
 import { Rail } from "./Rail";
 import { TopBar } from "./TopBar";
+import { TypewriterNote, type TypewriterNoteTarget } from "./TypewriterNote";
 
 export function Reader({ id, initial }: { id: string; initial: Article | null }) {
   const t = useT();
@@ -118,6 +120,8 @@ function ReaderInner({ article }: { article: Article }) {
   const [current, setCurrent] = useState<string | null>(null);
   const [pastTitle, setPastTitle] = useState(false);
   const [openHl, setOpenHl] = useState<OpenHighlight | null>(null);
+  const [twNote, setTwNote] = useState<TypewriterNoteTarget | null>(null);
+  const [classicFallbackNote, setClassicFallbackNote] = useState<TypewriterNoteTarget | null>(null);
   const [toast, setToast] = useState<null | { kind: "resume"; n: number } | { kind: "hint" }>(null);
   const [trans, setTrans] = useState<ArticleTranslation | null>(null);
   const [showTrans, setShowTrans] = useState(false);
@@ -167,11 +171,22 @@ function ReaderInner({ article }: { article: Article }) {
   const showNumbers = useStore((s) => s.settings.numbers);
   const showRail = useStore((s) => s.settings.rail);
   const transLayout = useStore((s) => s.settings.transLayout);
+  const readMode = useStore((s) => s.settings.readMode);
+  const isBook = readMode === "book";
   /** Side-by-side only makes sense once there is a translation to put beside the text. */
   const sideBySide = transLayout === "columns" && showTrans && !!trans;
   const hydrated = useStore((s) => s.hydrated);
   const setUI = useStore((s) => s.setUI);
+  const setSettings = useStore((s) => s.setSettings);
   const setProgress = useStore((s) => s.setProgress);
+  const bookJumpRef = useRef<((blockId: string, opts?: { flash?: boolean }) => void) | null>(null);
+  const prevReadMode = useRef(readMode);
+
+  const toggleReadMode = useCallback(() => {
+    const next = useStore.getState().settings.readMode === "book" ? "scroll" : "book";
+    setSettings({ readMode: next });
+    applySettings(useStore.getState().settings);
+  }, [setSettings]);
 
   const wide = useMedia("(min-width: 1080px)", true);
   const withRail = useMedia("(min-width: 1260px)", true);
@@ -179,11 +194,68 @@ function ReaderInner({ article }: { article: Article }) {
   // Reset per-article UI when the article changes.
   useEffect(() => {
     setUI({ activeGloss: null, hoverGloss: null, activeHighlight: null, pending: null, cursor: null, notebookOpen: false });
+    setTwNote(null);
+    setClassicFallbackNote(null);
   }, [articleId, setUI]);
+
+  const saveHighlightNote = useCallback(
+    (target: TypewriterNoteTarget, rawNote: string) => {
+      const note = undash(rawNote).trim() || undefined;
+      const st = useStore.getState();
+      const existing = target.highlightId ? st.highlights[articleId]?.find((h) => h.id === target.highlightId) : undefined;
+      if (existing) {
+        if ((existing.note ?? undefined) !== note) st.updateHighlight(articleId, existing.id, { note });
+      } else if (note) {
+        st.addHighlight({
+          id: uid(),
+          articleId,
+          anchor: target.anchor,
+          createdAt: Date.now(),
+          color: target.markerColor ?? st.settings.marker,
+          note,
+        });
+      }
+    },
+    [articleId]
+  );
+
+  const openNoteEditor = useCallback(
+    (req: NoteEditRequest) => {
+      const st = useStore.getState();
+      const mode = req.forceMode ?? st.settings.noteMode;
+      const existing = req.highlightId ? st.highlights[articleId]?.find((h) => h.id === req.highlightId) : undefined;
+      const initialDraft = req.initialDraft ?? existing?.note ?? "";
+      const target: TypewriterNoteTarget = {
+        anchor: req.anchor,
+        highlightId: req.highlightId,
+        initialDraft,
+        paragraphNumber: ix.numbers.get(req.anchor.start.b),
+        markerColor: existing?.color ?? st.settings.marker,
+      };
+      if (mode === "typewriter") {
+        setOpenHl(null);
+        setClassicFallbackNote(null);
+        setTwNote(target);
+      } else if (!isBook && articleEl) {
+        setTwNote(null);
+        setClassicFallbackNote(null);
+        setOpenHl({ id: req.highlightId, anchor: req.anchor, at: Date.now(), note: true, draft: initialDraft, forceClassic: true });
+      } else {
+        setTwNote(null);
+        setOpenHl(null);
+        setClassicFallbackNote(target);
+      }
+    },
+    [articleId, ix, isBook, articleEl]
+  );
 
   /* ---------------- navigation ---------------- */
 
   const jumpToBlock = useCallback((blockId: string, opts?: { flash?: boolean }) => {
+    if (bookJumpRef.current) {
+      bookJumpRef.current(blockId, opts);
+      return;
+    }
     const el = blockEl(blockId);
     if (!el) return;
     const top = el.getBoundingClientRect().top + window.scrollY - window.innerHeight * 0.28;
@@ -212,8 +284,9 @@ function ReaderInner({ article }: { article: Article }) {
         }
         peekTimer.current = setTimeout(() => setPeekState({ n, rect }), 220);
       },
+      openNoteEditor,
     }),
-    [ix, jumpToBlock]
+    [ix, jumpToBlock, openNoteEditor]
   );
 
   /* ---------------- marks per block ---------------- */
@@ -241,7 +314,7 @@ function ReaderInner({ article }: { article: Article }) {
   }, [glosses, highlights, pending, ix, article.blocks]);
 
   const notes = useMemo(() => highlights.filter((h) => h.note), [highlights]);
-  const openNote = useCallback((h: { id: string; anchor: Anchor }) => setOpenHl({ id: h.id, anchor: h.anchor, at: Date.now(), note: true }), []);
+  const openNote = useCallback((h: { id: string; anchor: Anchor }) => openNoteEditor({ anchor: h.anchor, highlightId: h.id }), [openNoteEditor]);
   const atBlocks = useMemo(() => new Set(glosses.filter((g) => !g.anchor && g.at).map((g) => g.at!)), [glosses]);
   // The drop cap goes on the first real paragraph, not a one-line caption or credit.
   const firstPara = useMemo(() => article.blocks.find((b) => b.type === "p" && (ix.texts.get(b.id)?.length ?? 0) >= 180)?.id, [article.blocks, ix]);
@@ -268,8 +341,30 @@ function ReaderInner({ article }: { article: Article }) {
     return currentRef.current;
   }, [articleEl]);
 
+  const onBookCurrentChange = useCallback(
+    (blockId: string, pct: number) => {
+      currentRef.current = blockId;
+      setCurrent(blockId);
+      setProgress(articleId, { block: blockId, pct, at: Date.now() });
+    },
+    [articleId, setProgress]
+  );
+
+  // Returning from book mode to scroll mode lands on the exact paragraph you were reading.
   useEffect(() => {
-    if (!articleEl) return;
+    const prev = prevReadMode.current;
+    prevReadMode.current = readMode;
+    if (prev === "book" && readMode === "scroll" && currentRef.current) {
+      const target = currentRef.current;
+      requestAnimationFrame(() => {
+        const el = blockEl(target);
+        if (el) window.scrollTo({ top: Math.max(0, el.getBoundingClientRect().top + window.scrollY - window.innerHeight * 0.28), behavior: "instant" });
+      });
+    }
+  }, [readMode]);
+
+  useEffect(() => {
+    if (!articleEl || isBook) return;
     let raf = 0;
     let saveT: ReturnType<typeof setTimeout> | null = null;
     const blocks = () => Array.from(articleEl.querySelectorAll<HTMLElement>("[data-block]"));
@@ -320,7 +415,7 @@ function ReaderInner({ article }: { article: Article }) {
       if (raf) cancelAnimationFrame(raf);
       if (saveT) clearTimeout(saveT);
     };
-  }, [articleEl, articleId, setProgress, setUI, ix, article.blocks.length, focusMode]);
+  }, [articleEl, articleId, setProgress, setUI, ix, article.blocks.length, focusMode, isBook]);
 
   // Pick up where you left off, once, after hydration.
   const resumed = useRef(false);
@@ -342,8 +437,12 @@ function ReaderInner({ article }: { article: Article }) {
     const n = p ? ix.numbers.get(p.block) : undefined;
     if (p && n && n > 2 && p.pct < 0.98) {
       requestAnimationFrame(() => {
-        const el = blockEl(p.block);
-        if (el) window.scrollTo({ top: el.getBoundingClientRect().top + window.scrollY - window.innerHeight * 0.28, behavior: "instant" });
+        if (bookJumpRef.current) {
+          bookJumpRef.current(p.block, { flash: false });
+        } else {
+          const el = blockEl(p.block);
+          if (el) window.scrollTo({ top: el.getBoundingClientRect().top + window.scrollY - window.innerHeight * 0.28, behavior: "instant" });
+        }
         setToast({ kind: "resume", n });
       });
     } else {
@@ -399,7 +498,7 @@ function ReaderInner({ article }: { article: Article }) {
   useEffect(() => {
     const onDown = (e: PointerEvent) => {
       const el = e.target as HTMLElement;
-      if (el.closest(".gloss, [data-g], .lens, .pop, header, aside, [role=dialog], .cite, .sheet")) return;
+      if (el.closest(".gloss, [data-g], .lens, .pop, header, aside, [role=dialog], .cite, .sheet, .tw-backdrop")) return;
       if (useStore.getState().activeGloss) setUI({ activeGloss: null });
     };
     document.addEventListener("pointerdown", onDown);
@@ -432,6 +531,7 @@ function ReaderInner({ article }: { article: Article }) {
     };
 
     const onKey = (e: KeyboardEvent) => {
+      if (twNote || classicFallbackNote) return;
       if (e.metaKey || e.ctrlKey || e.altKey) {
         if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
           e.preventDefault();
@@ -439,8 +539,8 @@ function ReaderInner({ article }: { article: Article }) {
         }
         return;
       }
-      const el = e.target as HTMLElement;
-      if (el.closest("input, textarea, select, [contenteditable]")) return;
+      const el = e.target as HTMLElement | null;
+      if (el?.closest?.("input, textarea, select, [contenteditable]")) return;
       const sel = window.getSelection();
       const hasSel = sel && !sel.isCollapsed;
       const st = useStore.getState();
@@ -475,7 +575,12 @@ function ReaderInner({ article }: { article: Article }) {
           setUI({ notebookOpen: !st.notebookOpen });
           break;
         case "f":
-          setUI({ focusMode: !st.focusMode, cursor: st.cursor ?? currentRef.current });
+          if (!isBook) setUI({ focusMode: !st.focusMode, cursor: st.cursor ?? currentRef.current });
+          break;
+        case "m":
+        case "M":
+          e.preventDefault();
+          toggleReadMode();
           break;
         case "?":
           setUI({ shortcutsOpen: true });
@@ -502,7 +607,7 @@ function ReaderInner({ article }: { article: Article }) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [article.blocks, articleId, ix, jumpToBlock, setUI]);
+  }, [article.blocks, articleId, ix, jumpToBlock, setUI, isBook, toggleReadMode, twNote, classicFallbackNote]);
 
   /* ---------------- layout ---------------- */
 
@@ -515,7 +620,35 @@ function ReaderInner({ article }: { article: Article }) {
   return (
     <ReaderContext.Provider value={api}>
       <title>{`${article.title}, glossed`}</title>
-      <div className={`${focusMode ? "focus-mode" : ""} ${showNumbers ? "" : "hide-nums"} ${notebookOpen ? "nb-open" : ""}`}>
+      <div className={`${focusMode && !isBook ? "focus-mode" : ""} ${showNumbers ? "" : "hide-nums"} ${notebookOpen ? "nb-open" : ""}`}>
+        {isBook ? (
+          <BookReader
+            article={article}
+            ix={ix}
+            marksByBlock={marksByBlock}
+            firstPara={firstPara}
+            activeGloss={activeGloss}
+            hoverGloss={hoverGloss}
+            activeHighlight={activeHighlight}
+            fresh={enteringHighlight ?? enteringGloss}
+            cursor={cursor}
+            atBlocks={atBlocks}
+            showTrans={showTrans}
+            trans={trans}
+            transBusy={transBusy}
+            onToggleTranslate={toggleTranslate}
+            onAskBlock={onAskBlock}
+            onTextClick={onTextClick}
+            onTextOver={onTextOver}
+            onTextLeave={() => setUI({ hoverGloss: null })}
+            setArticleEl={setArticleEl}
+            initialBlockId={currentRef.current ?? useStore.getState().progress[articleId]?.block ?? null}
+            jumpRef={bookJumpRef}
+            onCurrentChange={onBookCurrentChange}
+            onSwitchToScroll={toggleReadMode}
+          />
+        ) : (
+          <>
         <TopBar currentN={current ? ix.numbers.get(current) ?? null : null} pastTitle={pastTitle} listenFrom={askAnchor} />
 
         <main className="relative z-[1] px-4 pb-10 pt-[calc(var(--topbar-h)+64px)] sm:px-6">
@@ -668,7 +801,7 @@ function ReaderInner({ article }: { article: Article }) {
           </div>
         </main>
 
-        {focusMode && (
+        {focusMode && !isBook && (
           <p
             role="status"
             className="focus-hint pointer-events-none fixed bottom-[calc(env(safe-area-inset-bottom)+32px)] left-1/2 z-40 whitespace-nowrap rounded-full bg-lens px-4 py-2 text-[13px] text-lens-fg shadow-pop"
@@ -676,14 +809,49 @@ function ReaderInner({ article }: { article: Article }) {
             {t("keys.focus")} · {window.matchMedia("(pointer: coarse)").matches ? t("read.startOver") : t("keys.close")}
           </p>
         )}
+          </>
+        )}
 
         <Lens rootEl={articleEl} openHighlight={openHl} />
+        {twNote && (
+          <TypewriterNote
+            target={twNote}
+            onSave={(note) => saveHighlightNote(twNote, note)}
+            onClose={() => setTwNote(null)}
+            onSwitchToClassic={(draft) => {
+              setSettings({ noteMode: "classic" });
+              applySettings(useStore.getState().settings);
+              const nextTarget = { ...twNote, initialDraft: draft };
+              setTwNote(null);
+              openNoteEditor({
+                anchor: nextTarget.anchor,
+                highlightId: nextTarget.highlightId,
+                initialDraft: draft,
+                forceMode: "classic",
+              });
+            }}
+          />
+        )}
+        {classicFallbackNote && (
+          <ClassicNoteModal
+            target={classicFallbackNote}
+            onSave={(note) => saveHighlightNote(classicFallbackNote, note)}
+            onClose={() => setClassicFallbackNote(null)}
+            onSwitchToTypewriter={(draft) => {
+              setSettings({ noteMode: "typewriter" });
+              applySettings(useStore.getState().settings);
+              const nextTarget = { ...classicFallbackNote, initialDraft: draft };
+              setClassicFallbackNote(null);
+              setTwNote(nextTarget);
+            }}
+          />
+        )}
         <ListenBar />
         <SignInNudge />
         <Notebook />
         <Peek peek={peek} />
         <Shortcuts />
-        {!wide && <GlossSheet />}
+        {(!wide || isBook) && <GlossSheet />}
 
         {toast?.kind === "resume" && (
           <Toast onClose={() => setToast(null)}>
@@ -742,6 +910,114 @@ function GlossSheet() {
       <div className="px-3">
         <GlossCard gloss={g} variant="sheet" active hover={false} entering={false} onActivate={() => {}} />
       </div>
+    </div>
+  );
+}
+
+/** Compact classic note dialog used when taking a classic note in 3D Book mode (no DOM text anchor). */
+function ClassicNoteModal({
+  target,
+  onSave,
+  onClose,
+  onSwitchToTypewriter,
+}: {
+  target: TypewriterNoteTarget;
+  onSave: (note: string) => void;
+  onClose: () => void;
+  onSwitchToTypewriter: (draft: string) => void;
+}) {
+  const t = useT();
+  const [draft, setDraft] = useState(() => undash(target.initialDraft));
+  const taRef = useRef<HTMLTextAreaElement>(null);
+
+  useLayoutEffect(() => {
+    const el = taRef.current;
+    if (!el) return;
+    el.focus();
+    el.setSelectionRange(el.value.length, el.value.length);
+  }, []);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onSave(draft);
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [draft, onSave, onClose]);
+
+  return (
+    <div
+      className="fixed inset-0 z-[72] grid place-items-center bg-ink/25 p-4 backdrop-blur-[2px]"
+      role="dialog"
+      aria-modal="true"
+      aria-label={t("card.yourNote")}
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) {
+          onSave(draft);
+          onClose();
+        }
+      }}
+    >
+      <form
+        className="w-full max-w-[440px] rounded-[16px] bg-lens p-2 text-lens-fg shadow-pop ring-1 ring-black/10"
+        onSubmit={(e) => {
+          e.preventDefault();
+          onSave(draft);
+          onClose();
+        }}
+      >
+        {target.anchor.quote && (
+          <p className="mb-1.5 line-clamp-2 border-l-2 border-[var(--rubric)] pl-2.5 pr-2 pt-1 font-serif text-[13.5px] italic leading-snug text-lens-mute">
+            {undash(target.anchor.quote)}
+          </p>
+        )}
+        <textarea
+          ref={taRef}
+          value={draft}
+          rows={4}
+          onChange={(e) => setDraft(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              onSave(draft);
+              onClose();
+            }
+          }}
+          placeholder={t("card.notePlaceholder")}
+          aria-label={t("card.yourNote")}
+          className="block max-h-[220px] min-h-[84px] w-full resize-none bg-transparent px-2.5 pt-1.5 font-serif text-[15px] leading-[1.5] text-lens-fg outline-none placeholder:text-lens-mute"
+        />
+        <div className="flex items-center justify-between gap-2 pt-1.5 pl-2.5 pr-0.5">
+          <span className="text-[11.5px] text-lens-mute">
+            {"\u21b5"} {t("common.done")} <span className="opacity-60">{"\u00b7"}</span> Shift {"\u21b5"} {t("lens.newLine")}
+          </span>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => onSwitchToTypewriter(draft)}
+              aria-label={t("note.toTypewriter")}
+              data-tip={t("note.toTypewriter")}
+              className="inline-flex h-7 items-center gap-1 rounded-[9px] px-2 text-[11.5px] font-medium text-lens-fg/80 transition-colors hover:bg-lens-hover hover:text-lens-fg"
+            >
+              <Type size={13} />
+              <span>{t("note.modeTypewriter")}</span>
+            </button>
+            <button
+              type="submit"
+              aria-label={t("common.done")}
+              data-tip={t("common.done")}
+              data-tip-kbd={"\u21b5"}
+              className="grid size-7 shrink-0 place-items-center rounded-[9px] bg-[var(--rubric)] text-white transition-transform active:scale-90"
+            >
+              <Check size={15} strokeWidth={2.4} />
+            </button>
+          </div>
+        </div>
+      </form>
     </div>
   );
 }

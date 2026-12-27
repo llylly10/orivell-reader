@@ -141,6 +141,8 @@ type UI = {
   focusMode: boolean;
   cursor: string | null;
   briefOpen: boolean;
+  /** Preferred language override for the brief card; null follows the interface language. */
+  briefLang: "en" | "zh" | null;
   /** The passage a question is being typed about, shown while the native selection is gone. */
   pending: Anchor | null;
   /** The whole shelf, pulled up over the desk: its texts, or every highlight across them. */
@@ -467,6 +469,7 @@ export const useStore = create<State>((set, get) => ({
   focusMode: false,
   cursor: null,
   briefOpen: true,
+  briefLang: null,
   pending: null,
   shelf: null,
 

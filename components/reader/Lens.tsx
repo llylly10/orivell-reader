@@ -1,9 +1,10 @@
 "use client";
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ArrowUp, BadgeCheck, BookA, Check, Copy, Ellipsis, Eraser, Feather, Highlighter, Languages, Lightbulb, PenLine, Scale, Waypoints, type LucideIcon } from "lucide-react";
+import { ArrowUp, BadgeCheck, BookA, Check, Copy, Ellipsis, Eraser, Feather, Highlighter, Languages, Lightbulb, PenLine, Scale, Type, Waypoints, type LucideIcon } from "lucide-react";
 import { isShortSelection, type Action } from "@/lib/actions";
-import { MARKERS, type Marker } from "@/lib/settings";
+import { undash } from "@/lib/article";
+import { applySettings, MARKERS, type Marker } from "@/lib/settings";
 import { anchorToRange, selectionToAnchor } from "@/lib/anchor";
 import { startGloss } from "@/lib/ask";
 import { uid, useStore, type Anchor } from "@/lib/store";
@@ -42,10 +43,10 @@ const actionHint = (t: (key: string) => string, a: Action) => t(`action.${a}Hint
  * The selection lens. Select text and it appears; start typing and it becomes
  * a question box; pick an action and the answer is written in the margin.
  */
-export type OpenHighlight = { id: string; anchor: Anchor; at: number; note?: boolean };
+export type OpenHighlight = { id?: string; anchor: Anchor; at: number; note?: boolean; draft?: string; forceClassic?: boolean };
 
 export function Lens({ rootEl, openHighlight }: { rootEl: HTMLElement | null; openHighlight: OpenHighlight | null }) {
-  const { ix } = useReader();
+  const { ix, openNoteEditor } = useReader();
   const t = useT();
   const [lens, setLens] = useState<LensState | null>(null);
   const [pos, setPos] = useState<{ x: number; y: number; below: boolean; arrow: number; docked: boolean } | null>(null);
@@ -71,7 +72,7 @@ export function Lens({ rootEl, openHighlight }: { rootEl: HTMLElement | null; op
   const saveNote = useCallback(() => {
     const l = lensRef.current;
     if (!l || l.mode !== "note") return;
-    const note = draftRef.current.trim() || undefined;
+    const note = undash(draftRef.current).trim() || undefined;
     const st = useStore.getState();
     const existing = l.highlightId ? st.highlights[ix.article.id]?.find((h) => h.id === l.highlightId) : undefined;
     if (existing) {
@@ -141,10 +142,18 @@ export function Lens({ rootEl, openHighlight }: { rootEl: HTMLElement | null; op
   useEffect(() => {
     if (!openHighlight) return;
     window.getSelection()?.removeAllRanges();
+    const existing = openHighlight.id ? useStore.getState().highlights[ix.article.id]?.find((h) => h.id === openHighlight.id) : undefined;
+    const initialDraft = openHighlight.draft ?? existing?.note ?? "";
+    if (openHighlight.note && !openHighlight.forceClassic && useStore.getState().settings.noteMode === "typewriter") {
+      setLens(null);
+      setPos(null);
+      openNoteEditor({ anchor: openHighlight.anchor, highlightId: openHighlight.id, initialDraft, forceMode: "typewriter" });
+      return;
+    }
     setLens({ anchor: openHighlight.anchor, mode: openHighlight.note ? "note" : "actions", highlightId: openHighlight.id });
-    if (openHighlight.note) setDraft(useStore.getState().highlights[ix.article.id]?.find((h) => h.id === openHighlight.id)?.note ?? "");
-    setUI({ activeHighlight: openHighlight.id });
-  }, [openHighlight, setUI, ix]);
+    if (openHighlight.note) setDraft(initialDraft);
+    setUI({ activeHighlight: openHighlight.id ?? null, ...(openHighlight.note && !openHighlight.id ? { pending: openHighlight.anchor } : {}) });
+  }, [openHighlight, setUI, ix, openNoteEditor]);
 
   // Follow the anchor while the page scrolls.
   // keepX: the box only changed size (colour dots, starters), so it stays put sideways.
@@ -229,12 +238,18 @@ export function Lens({ rootEl, openHighlight }: { rootEl: HTMLElement | null; op
     const l = lensRef.current;
     if (!l) return;
     const existing = l.highlightId ? useStore.getState().highlights[ix.article.id]?.find((h) => h.id === l.highlightId) : undefined;
-    setDraft(existing?.note ?? "");
+    const initialDraft = existing?.note ?? "";
+    if (useStore.getState().settings.noteMode === "typewriter") {
+      close();
+      openNoteEditor({ anchor: l.anchor, highlightId: l.highlightId, initialDraft, forceMode: "typewriter" });
+      return;
+    }
+    setDraft(initialDraft);
     setLens({ ...l, mode: "note" });
     setMenu(false);
     if (!l.highlightId) setUI({ pending: l.anchor });
     window.getSelection()?.removeAllRanges();
-  }, [ix, setUI]);
+  }, [ix, setUI, close, openNoteEditor]);
 
   const asking = lens?.mode === "ask";
   const noting = lens?.mode === "note";
@@ -377,19 +392,39 @@ export function Lens({ rootEl, openHighlight }: { rootEl: HTMLElement | null; op
               aria-label={t("card.yourNote")}
               className="block max-h-[168px] min-h-8 w-full resize-none bg-transparent px-3 pt-[7px] font-serif text-[15px] leading-[1.45] text-lens-fg outline-none focus-visible:outline-none placeholder:text-lens-mute"
             />
-            <div className="flex items-center justify-between gap-3 pb-0.5 pl-3 pr-0.5 pt-1">
+            <div className="flex items-center justify-between gap-2 pb-0.5 pl-3 pr-0.5 pt-1">
               <span className="text-[11.5px] text-lens-mute">
-                {"\u21b5"} {t("common.done")} <span className="opacity-60">{"\u00b7"}</span> Shift {"\u21b5"} {t("action.more")}
+                {"\u21b5"} {t("common.done")} <span className="opacity-60">{"\u00b7"}</span> Shift {"\u21b5"} {t("lens.newLine")}
               </span>
-              <button
-                type="submit"
-                aria-label={t("common.done")}
-                data-tip={t("common.done")}
-                data-tip-kbd={"\u21b5"}
-                className="grid size-7 shrink-0 place-items-center rounded-[9px] bg-[var(--rubric)] text-white transition-transform active:scale-90"
-              >
-                <Check size={15} strokeWidth={2.4} />
-              </button>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const currentDraft = draftRef.current;
+                    const l = lensRef.current;
+                    if (!l) return;
+                    setSettings({ noteMode: "typewriter" });
+                    applySettings(useStore.getState().settings);
+                    close();
+                    openNoteEditor({ anchor: l.anchor, highlightId: l.highlightId, initialDraft: currentDraft, forceMode: "typewriter" });
+                  }}
+                  aria-label={t("note.toTypewriter")}
+                  data-tip={t("note.toTypewriter")}
+                  className="inline-flex h-7 items-center gap-1 rounded-[9px] px-2 text-[11.5px] font-medium text-lens-fg/80 transition-colors hover:bg-lens-hover hover:text-lens-fg"
+                >
+                  <Type size={13} />
+                  <span>{t("note.modeTypewriter")}</span>
+                </button>
+                <button
+                  type="submit"
+                  aria-label={t("common.done")}
+                  data-tip={t("common.done")}
+                  data-tip-kbd={"\u21b5"}
+                  className="grid size-7 shrink-0 place-items-center rounded-[9px] bg-[var(--rubric)] text-white transition-transform active:scale-90"
+                >
+                  <Check size={15} strokeWidth={2.4} />
+                </button>
+              </div>
             </div>
           </form>
         ) : lens.mode === "actions" ? (

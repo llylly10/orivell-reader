@@ -1,4 +1,5 @@
 import type { Action } from "./actions";
+import type { BriefCopy, BriefLang } from "./brief";
 import type { ChatMessage } from "./together";
 
 export type DocPayload = {
@@ -137,19 +138,65 @@ How to use them: they are outside the text, so say so. Cite a web result inline 
  * The brief. A reader takes it as a verdict on the text, so it reports what
  * the evidence shows rather than the text's own headline: a paper's abstract
  * can round its results one way and its tables another.
+ *
+ * Written in both English ("en") and Simplified Chinese ("zh") in one pass so
+ * the reader can toggle languages instantaneously.
  */
-export const BRIEF_TASK = `Read the whole text and return JSON only, with this shape:
+export const BRIEF_TASK = `Read the whole text and return JSON only, providing both English ("en") and Simplified Chinese ("zh") for every item, with this exact shape:
 {
-  "gist": "two sentences: what this text argues and why it matters",
-  "claims": [{ "text": "one sentence", "cite": 12 }],
-  "caveats": [{ "text": "one sentence", "cite": 40 }],
-  "sections": [{ "title": "2 to 5 words", "start": 1 }]
+  "gist": {
+    "en": "two sentences in English: what this text argues and why it matters",
+    "zh": "两句自然流畅的简体中文：概括本文的核心论点及其意义"
+  },
+  "claims": [
+    {
+      "en": "one sentence in English",
+      "zh": "对应的一句简体中文",
+      "cite": 12
+    }
+  ],
+  "caveats": [
+    {
+      "en": "one sentence in English",
+      "zh": "对应的一句简体中文",
+      "cite": 40
+    }
+  ],
+  "sections": [
+    {
+      "en": "2 to 5 words in English",
+      "zh": "简短贴切的中文小标题（4到12字）",
+      "start": 1
+    }
+  ]
 }
 Rules:
+- Every item must carry both idiomatic English ("en") and natural, accurate Simplified Chinese ("zh") conveying the exact same facts and numbers. Keep proper names, technical terms or model names clear in Chinese.
 - 3 to 5 claims, each citing the single paragraph that best supports it. Together they carry the text's load-bearing ideas in its own order: what it argues and how it gets there, then what its evidence shows. No more than two claims are results.
 - Numbers come from the text's evidence (its tables and data), never from a sentence that sums them up (an abstract, introduction, conclusion, or prose that restates a table), and cite the paragraph that holds them. Check every summary figure against the table it summarizes before you repeat it: when they disagree, use what the table shows and add a caveat that the summary says otherwise. Prefer figures the table reports outright, like "89.8% against 92.3%", over averages or ranges you would have to work out.
 - Make every comparison exactly as strong as the evidence. Give the numbers instead of words like "matches", "approaches" or "outperforms", and say where it falls short or loses.
 - The gist claims no more than the claims do.
 - 1 to 3 caveats: what a careful reader should keep in mind before relying on this text. Look for the limits of its scope (which data, models, settings, people or cases it covers, and what it never tests), its standing (a preprint not yet peer reviewed, an opinion piece, a single study), what the author concedes, and any place its headline goes beyond its own evidence. Each caveat must be true of this text and cite the paragraph that shows it, or 0 when it is about something the text leaves out. An empty list only when nothing applies.
-- 4 to 8 sections that cover the text in order: "start" is the first paragraph number of each section, ascending, and the first section starts at the first paragraph. Section titles are sentence case and specific to this text.
-- Never use em dashes or en dashes.`;
+- 4 to 8 sections that cover the text in order: "start" is the first paragraph number of each section, ascending, and the first section starts at the first paragraph. English section titles are sentence case; both languages must be specific to this text.
+- Never use em dashes or en dashes (use commas, colons, parentheses or a plain hyphen).`;
+
+/** Translate an existing single-language brief into the other language, keeping every citation and section number intact. */
+export function briefTranslateMessages(source: BriefCopy, targetLang: BriefLang): ChatMessage[] {
+  const target = targetLang === "en" ? "English" : "Simplified Chinese";
+  const payload = {
+    gist: source.gist,
+    claims: source.claims,
+    caveats: source.caveats ?? [],
+    sections: source.sections,
+  };
+  return [
+    {
+      role: "system",
+      content: `You are a careful bilingual scholarly editor. Translate the given brief JSON into ${target}. Keep every number, percentage, comparison, "cite" integer and "start" integer identical, and keep the exact array order and lengths. Read naturally in ${target}, not word for word. Never use ==markers==, em dashes or en dashes.`,
+    },
+    {
+      role: "user",
+      content: `Translate this brief into ${target} and return JSON only, in this shape:\n{"gist":"...","claims":[{"text":"...","cite":12}],"caveats":[{"text":"...","cite":40}],"sections":[{"title":"...","start":1}]}\n\n${JSON.stringify(payload)}`,
+    },
+  ];
+}

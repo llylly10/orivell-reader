@@ -1,6 +1,7 @@
 /** The document model. Shared by server (import) and client (reader). */
 
 import { texToText } from "./tex";
+export type { BriefCopy, BriefData, BriefLang } from "./brief";
 
 export type Run = { text: string; em?: boolean; strong?: boolean; code?: boolean; href?: string };
 
@@ -43,14 +44,6 @@ export type Article = {
   /** PDF pages that looked hard (columns, tables, maths) and wait to be read again by a vision model (lib/upgrade.ts). */
   upgrade?: number[];
   addedAt?: number;
-};
-
-export type BriefData = {
-  gist: string;
-  claims: { text: string; cite: number }[];
-  /** What to keep in mind before relying on it. Briefs written before caveats existed have none. */
-  caveats?: { text: string; cite: number }[];
-  sections: { title: string; start: number }[];
 };
 
 export const blockText = (b: Block) => b.runs.map((r) => r.text).join("");

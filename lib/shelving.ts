@@ -61,21 +61,18 @@ export async function shelveText(a: Text): Promise<void> {
 
 let backfilling = false;
 
-/** Sort what was shelved before the library existed: two at a time, a few dozen a visit. */
-export async function backfill(items: LibraryItem[], limit = 40): Promise<void> {
+/** Sort what was shelved before the library existed: gently in the background so free channels stay responsive. */
+export async function backfill(items: LibraryItem[], limit = 6): Promise<void> {
   if (backfilling || resting) return;
   const todo = items.filter((x) => !x.topic && x.origin !== "sample").slice(0, limit);
   if (!todo.length) return;
   backfilling = true;
   try {
-    const next = async () => {
-      for (let x = todo.shift(); x && !resting; x = todo.shift()) {
-        const doc = await loadDoc(x.id).catch(() => null);
-        await shelveText(doc ?? { id: x.id, title: x.title, author: x.author, source: x.source, dek: x.dek });
-        await new Promise((r) => setTimeout(r, 400));
-      }
-    };
-    await Promise.all([next(), next()]);
+    for (let x = todo.shift(); x && !resting; x = todo.shift()) {
+      const doc = await loadDoc(x.id).catch(() => null);
+      await shelveText(doc ?? { id: x.id, title: x.title, author: x.author, source: x.source, dek: x.dek });
+      await new Promise((r) => setTimeout(r, 1500));
+    }
   } finally {
     backfilling = false;
   }

@@ -38,8 +38,8 @@ export async function POST(req: Request) {
   // Translation spends from the same free allowance as a gloss.
   let free: Awaited<ReturnType<typeof checkFree>> | null = null;
   if (!apiKey) {
-    if (!usingCustomAI() && !process.env.TOGETHER_API_KEY) return needKey(null);
-    if (!usingCustomAI()) {
+    if (!usingCustomAI() && !body.baseUrl && !process.env.TOGETHER_API_KEY) return needKey(null);
+    if (!usingCustomAI() && !body.baseUrl) {
       free = await checkFree(req);
       if (!free.ok) return needKey(free);
     }

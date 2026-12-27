@@ -3,11 +3,12 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { SignInLink } from "@/components/account/SignInLink";
 import { useViewer } from "@/lib/viewer";
-import { Check, Copy, Download, Trash2, X } from "lucide-react";
+import { Check, Copy, Download, PenLine, Trash2, Type, X } from "lucide-react";
 import { GlossMark } from "@/components/brand/Gloss";
 import { cmp } from "@/lib/anchor";
 import { undash } from "@/lib/article";
 import { stopGloss } from "@/lib/ask";
+import { applySettings } from "@/lib/settings";
 import { useGlosses, useHighlights, useStore, type Gloss, type Highlight, type Turn } from "@/lib/store";
 import { ACTIONS } from "@/lib/actions";
 import { notesMarkdown, pairsOf } from "@/lib/export";
@@ -31,6 +32,8 @@ export function Notebook() {
   const { lang } = useLang();
   const open = useStore((s) => s.notebookOpen);
   const setUI = useStore((s) => s.setUI);
+  const noteMode = useStore((s) => s.settings.noteMode);
+  const setSettings = useStore((s) => s.setSettings);
   const glosses = useGlosses(ix.article.id);
   const highlights = useHighlights(ix.article.id);
   const [copied, setCopied] = useState(false);
@@ -112,6 +115,35 @@ export function Notebook() {
           <HeadBtn label={t("common.close")} onClick={() => setUI({ notebookOpen: false })}>
             <X size={17} />
           </HeadBtn>
+        </div>
+
+        <div className="mt-3 flex items-center justify-between gap-2">
+          <span className="text-[11.5px] text-ink-3">{t("note.modeSwitch")}</span>
+          <div role="radiogroup" aria-label={t("note.modeSwitch")} className="inline-grid grid-cols-2 rounded-[9px] bg-sunk p-[2.5px]">
+            {(
+              [
+                ["classic", t("note.modeClassic"), PenLine],
+                ["typewriter", t("note.modeTypewriter"), Type],
+              ] as const
+            ).map(([k, label, Icon]) => (
+              <button
+                key={k}
+                type="button"
+                role="radio"
+                aria-checked={noteMode === k}
+                onClick={() => {
+                  setSettings({ noteMode: k });
+                  applySettings(useStore.getState().settings);
+                }}
+                className={`inline-flex h-6 items-center justify-center gap-1 rounded-[7px] px-2.5 text-[11.5px] font-medium transition-colors ${
+                  noteMode === k ? "bg-pill text-ink shadow-[0_1px_2px_rgb(0_0_0/0.1)]" : "text-ink-3 hover:text-ink"
+                }`}
+              >
+                <Icon size={12} />
+                {label}
+              </button>
+            ))}
+          </div>
         </div>
 
         {both && (
@@ -300,7 +332,7 @@ function Clamp({ watch, children }: { watch: string; children: ReactNode }) {
 }
 
 function HighlightEntry({ h, locale }: { h: Highlight; locale: string }) {
-  const { ix, jumpToBlock } = useReader();
+  const { ix, jumpToBlock, openNoteEditor } = useReader();
   const t = useT();
   const removeHighlight = useStore((s) => s.removeHighlight);
   const setUI = useStore((s) => s.setUI);
@@ -312,25 +344,39 @@ function HighlightEntry({ h, locale }: { h: Highlight; locale: string }) {
           if (covers()) setUI({ notebookOpen: false });
           jumpToBlock(h.anchor.start.b);
         }}
-        className="block w-full pr-7 text-left"
+        className="block w-full pr-14 text-left"
       >
         <Meta n={ix.numbers.get(h.anchor.start.b)} label={h.note ? t("card.yourNote") : t("nb.highlights")} at={h.createdAt} locale={locale} t={t} />
         <span className="mt-2.5 block font-serif text-[15.5px] leading-[1.5] text-ink">
           <mark className="m-hl text-inherit" data-c={h.color && h.color !== "yellow" ? h.color : undefined}>
-            {h.anchor.quote}
+            {undash(h.anchor.quote)}
           </mark>
         </span>
-        {h.note && <span className="mt-2.5 block whitespace-pre-line text-[14px] leading-[1.55] text-ink-2">{h.note}</span>}
+        {h.note && <span className="mt-2.5 block whitespace-pre-line text-[14px] leading-[1.55] text-ink-2">{undash(h.note)}</span>}
       </button>
-      <button
-        type="button"
-        aria-label={t("nb.removeHighlight")}
-        data-tip={t("nb.removeHighlight")}
-        onClick={() => removeHighlight(ix.article.id, h.id)}
-        className="absolute right-2.5 top-2.5 grid size-7 place-items-center rounded-full text-ink-4 opacity-0 transition-opacity hover:bg-sunk hover:text-ink focus-visible:opacity-100 group-hover:opacity-100"
-      >
-        <X size={14} />
-      </button>
+      <div className="absolute right-2.5 top-2.5 flex items-center gap-0.5">
+        <button
+          type="button"
+          aria-label={h.note ? t("note.editNote") : t("note.addNote")}
+          data-tip={h.note ? t("note.editNote") : t("note.addNote")}
+          onClick={() => {
+            if (covers()) setUI({ notebookOpen: false });
+            openNoteEditor({ anchor: h.anchor, highlightId: h.id, initialDraft: h.note ?? "" });
+          }}
+          className="grid size-7 place-items-center rounded-full text-ink-4 opacity-75 transition-opacity hover:bg-sunk hover:text-ink focus-visible:opacity-100 group-hover:opacity-100"
+        >
+          <PenLine size={13} />
+        </button>
+        <button
+          type="button"
+          aria-label={t("nb.removeHighlight")}
+          data-tip={t("nb.removeHighlight")}
+          onClick={() => removeHighlight(ix.article.id, h.id)}
+          className="grid size-7 place-items-center rounded-full text-ink-4 opacity-0 transition-opacity hover:bg-sunk hover:text-ink focus-visible:opacity-100 group-hover:opacity-100"
+        >
+          <X size={14} />
+        </button>
+      </div>
     </article>
   );
 }

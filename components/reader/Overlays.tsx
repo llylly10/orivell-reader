@@ -37,6 +37,8 @@ const keysFor = (t: (key: string) => string): [string, string][] => [
   ["B", t("brief.title")],
   ["N", t("keys.notebook")],
   ["F", t("keys.focus")],
+  ["M", t("keys.readMode")],
+  ["←  →", t("keys.turnPages")],
   ["Esc", t("keys.close")],
   ["?", t("keys.keys")],
 ];

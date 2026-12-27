@@ -2,6 +2,7 @@
 
 import type { Action } from "./actions";
 import type { BriefData } from "./article";
+import { briefLangs, type BriefLang } from "./brief";
 import { docPayload, type DocIndex } from "./doc";
 import { uid, useStore, type Anchor, type Gloss, type Turn } from "./store";
 import type { ModelKey, StreamEvent, Usage } from "./models";
@@ -369,6 +370,70 @@ export async function fetchBrief(ix: DocIndex) {
   }
 }
 
+const briefTranslations = new Map<string, Promise<{ ok: boolean; error?: string; needKey?: boolean }>>();
+
+/** Backfill a missing language on a legacy single-language brief without re-reading the whole article. */
+export function ensureBriefLang(
+  articleId: string,
+  targetLang: BriefLang
+): Promise<{ ok: boolean; error?: string; needKey?: boolean }> {
+  const st = useStore.getState();
+  const cur = st.briefs[articleId];
+  if (!cur || cur.status !== "ready") return Promise.resolve({ ok: false });
+  if (briefLangs(cur.data)[targetLang]) return Promise.resolve({ ok: true });
+
+  const inflightKey = `${articleId}:${targetLang}`;
+  const existing = briefTranslations.get(inflightKey);
+  if (existing) return existing;
+
+  const modelKey = modelOf(st.settings.model);
+  const job = (async () => {
+    try {
+      const apiKey = readApiKey();
+      const res = await fetch("/api/brief", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          apiKey: apiKey || undefined,
+          modelName: readModelName() || undefined,
+          baseUrl: readAiBase() || undefined,
+          model: modelKey,
+          sourceBrief: cur.data,
+          targetLang,
+        }),
+      });
+      noteFree(res);
+      const j = (await res.json()) as { brief?: BriefData; usage?: Usage; error?: string; code?: string };
+      if (!res.ok || !j.brief) {
+        return { ok: false, error: j.error ?? "Could not translate the brief.", needKey: j.code === "need_key" };
+      }
+      const latest = useStore.getState().briefs[articleId];
+      if (latest?.status === "ready") {
+        const prevUsage = latest.usage;
+        const addUsage = j.usage;
+        const usage: Usage | undefined =
+          prevUsage && addUsage
+            ? {
+                promptTokens: prevUsage.promptTokens + addUsage.promptTokens,
+                cachedTokens: prevUsage.cachedTokens + addUsage.cachedTokens,
+                completionTokens: prevUsage.completionTokens + addUsage.completionTokens,
+                costUsd: prevUsage.costUsd + addUsage.costUsd,
+              }
+            : addUsage ?? prevUsage;
+        useStore.getState().setBrief(articleId, { ...latest, data: j.brief, usage, at: Date.now() });
+      }
+      return { ok: true };
+    } catch (e) {
+      return { ok: false, error: `Connection lost: ${String(e)}` };
+    } finally {
+      briefTranslations.delete(inflightKey);
+    }
+  })();
+
+  briefTranslations.set(inflightKey, job);
+  return job;
+}
+
 /** Tell the key menu how many free answers are left today, when the server says. */
 function noteFree(res: Response) {
   const left = res.headers.get("X-Free-Left");
@@ -390,9 +455,9 @@ export function openKeyMenu() {
   window.dispatchEvent(new Event("gloss:key"));
 }
 
-export async function validateKey(key: string): Promise<boolean> {
+export async function validateKey(key: string, baseUrl?: string): Promise<boolean> {
   try {
-    const res = await fetch("/api/key", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ apiKey: key }) });
+    const res = await fetch("/api/key", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ apiKey: key, baseUrl: baseUrl?.trim() || undefined }) });
     return ((await res.json()) as { ok?: boolean }).ok === true;
   } catch {
     return false;

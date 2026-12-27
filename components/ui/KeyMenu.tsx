@@ -12,49 +12,73 @@ const STORAGE_KEY = "together:api-key";
 /** Today's free use of the shared key, as the share still unspent (0 to 1). */
 type Free = { left: number; signedIn: boolean };
 
+type ServerAi = { custom: boolean; serverModel: string | null; freeChannel: boolean };
+
 /** Bring your own key. Stored in this browser only. Each model group can carry
     its own URL + key + model name; a group left blank falls back to the main set. */
 export function KeyMenu() {
   const t = useT();
   const [key, setKey] = useState("");
+  const [browserBase, setBrowserBase] = useState("");
   const [house, setHouse] = useState<boolean | null>(null);
+  const [serverAi, setServerAi] = useState<ServerAi>({ custom: false, serverModel: null, freeChannel: false });
   const [free, setFree] = useState<Free | null>(null);
 
   useEffect(() => {
     try {
       setKey(localStorage.getItem(STORAGE_KEY) ?? "");
+      setBrowserBase(readAiBase());
     } catch {}
+    const syncBase = () => setBrowserBase(readAiBase());
+    window.addEventListener("gloss:aibase", syncBase);
     fetch("/api/key")
       .then((r) => r.json())
-      .then((j: { house?: boolean; free?: Free | null }) => {
+      .then((j: { house?: boolean; custom?: boolean; serverModel?: string | null; freeChannel?: boolean; free?: Free | null }) => {
         setHouse(Boolean(j.house));
+        setServerAi({
+          custom: Boolean(j.custom),
+          serverModel: j.serverModel ?? null,
+          freeChannel: Boolean(j.freeChannel),
+        });
         setFree(j.free ?? null);
       })
       .catch(() => setHouse(false));
     // Every answer on the shared key reports what is left.
     const onFree = (e: Event) => setFree((f) => (f ? { ...f, left: (e as CustomEvent<number>).detail } : f));
     window.addEventListener("gloss:free", onFree);
-    return () => window.removeEventListener("gloss:free", onFree);
+    return () => {
+      window.removeEventListener("gloss:free", onFree);
+      window.removeEventListener("gloss:aibase", syncBase);
+    };
   }, []);
 
-  const spent = house === false || free?.left === 0;
-  const status = key ? t("key.title") : spent ? t("topbar.addKey") : free && free.left <= 0.25 ? t("key.lowFree") : null;
+  const ready = Boolean(key) || Boolean(browserBase) || serverAi.custom;
+  const spent = !serverAi.custom && (house === false || free?.left === 0);
+  const status = key
+    ? t("key.title")
+    : serverAi.custom
+      ? null
+      : spent
+        ? t("topbar.addKey")
+        : free && free.left <= 0.25
+          ? t("key.lowFree")
+          : null;
 
   return (
     <Popover
       label={t("key.title")}
-      tip={key ? t("key.hint") : t("topbar.addKey")}
+      tip={ready ? t("key.title") : t("topbar.addKey")}
       width={330}
       triggerClass={barBtn}
       openOn="gloss:key"
       trigger={
         <>
-          {key ? <span aria-hidden className="size-1.5 rounded-full bg-good" /> : <KeyRound size={15} aria-hidden />}
+          {ready ? <span aria-hidden className="size-1.5 rounded-full bg-good" /> : <KeyRound size={15} aria-hidden />}
           {status && <span className="hidden sm:inline">{status}</span>}
         </>
       }
     >
-      {(close) => <KeyPanel current={key} house={house} free={free} onSave={(v) => setKey(v)} close={close} />}
+      {(close) => <KeyPanel current={key} house={house} serverAi={serverAi} free={free} onSave={(v) => setKey(v)} close={close} />}
     </Popover>
   );
 }
@@ -76,7 +100,7 @@ function Field({ label, value, onChange, placeholder, type = "text" }: { label: 
   );
 }
 
-function KeyPanel({ current, house, free, onSave, close }: { current: string; house: boolean | null; free: Free | null; onSave: (v: string) => void; close: () => void }) {
+function KeyPanel({ current, house, serverAi, free, onSave, close }: { current: string; house: boolean | null; serverAi: ServerAi; free: Free | null; onSave: (v: string) => void; close: () => void }) {
   const t = useT();
   const [draft, setDraft] = useState(current);
   const [model, setModel] = useState(readModelName());
@@ -120,7 +144,7 @@ function KeyPanel({ current, house, free, onSave, close }: { current: string; ho
       return;
     }
     setState("checking");
-    const ok = await validateKey(v);
+    const ok = await validateKey(v, base);
     if (!ok) {
       setState("bad");
       return;
@@ -140,13 +164,45 @@ function KeyPanel({ current, house, free, onSave, close }: { current: string; ho
     close();
   };
 
+  const resetToServerDefault = () => {
+    setDraft("");
+    setModel("");
+    setBase("");
+    try {
+      localStorage.removeItem(STORAGE_KEY);
+    } catch {}
+    saveModelName("");
+    saveAiBase("");
+    onSave("");
+    close();
+  };
+
+  const hasBrowserOverride = Boolean(current || draft.trim() || model.trim() || base.trim());
+
   return (
     <div className="flex max-h-[min(74vh,660px)] flex-col">
       <div className="-mr-1.5 min-h-0 flex-1 overflow-y-auto pr-1.5">
         <p className="text-[13.5px] font-medium text-ink">{t("key.title")}</p>
         <p className="mt-1 text-[12.5px] leading-snug text-ink-3">
-          {current ? t("key.hint") : house && free ? t("key.signInMore") : t("topbar.addKey")}
+          {serverAi.custom && !current
+            ? t(serverAi.freeChannel ? "key.serverFreeActive" : "key.serverCustomActive", {
+                model: serverAi.serverModel ?? "free-ai",
+              })
+            : current
+              ? t("key.hint")
+              : house && free
+                ? t("key.signInMore")
+                : t("topbar.addKey")}
         </p>
+        {serverAi.custom && hasBrowserOverride && (
+          <button
+            type="button"
+            onClick={resetToServerDefault}
+            className="mt-2.5 w-full rounded-lg border border-rule bg-sunk/60 px-2.5 py-1.5 text-left text-[12px] font-medium text-ink transition-colors hover:border-rule-strong"
+          >
+            {t("key.useServerDefault", { model: serverAi.serverModel ?? "free-ai" })}
+          </button>
+        )}
         {!current && house && free && (
           <div className="mt-3">
             <div className="flex items-baseline justify-between text-[11.5px] text-ink-3">
@@ -159,20 +215,23 @@ function KeyPanel({ current, house, free, onSave, close }: { current: string; ho
           </div>
         )}
         <p className="mt-3 text-[11.5px] font-medium text-ink-2">{t("key.mainGroup")}</p>
-        <input
-          type="password"
-          value={draft}
-          onChange={(e) => {
-            setDraft(e.target.value);
-            setState("idle");
-          }}
-          onKeyDown={(e) => e.key === "Enter" && save()}
-          placeholder="tgp_v1_..."
-          autoComplete="off"
-          spellCheck={false}
-          aria-label={t("key.title")}
-          className="mt-1.5 h-9 w-full rounded-lg border border-rule bg-bg px-3 text-[13px] tracking-wide text-ink outline-none focus-visible:outline-none placeholder:text-ink-4 focus:border-rule-strong"
-        />
+        <label className="mt-1.5 block">
+          <span className="text-[11px] text-ink-3">{t("key.groupKey")}</span>
+          <input
+            type="password"
+            value={draft}
+            onChange={(e) => {
+              setDraft(e.target.value);
+              setState("idle");
+            }}
+            onKeyDown={(e) => e.key === "Enter" && save()}
+            placeholder="sk-... / tgp_v1_..."
+            autoComplete="off"
+            spellCheck={false}
+            aria-label={t("key.groupKey")}
+            className="mt-1 h-9 w-full rounded-lg border border-rule bg-bg px-3 text-[13px] tracking-wide text-ink outline-none focus-visible:outline-none placeholder:text-ink-4 focus:border-rule-strong"
+          />
+        </label>
         <Field label={t("key.modelLabel")} value={model} onChange={setModel} placeholder="qwen-plus / glm-4.7-flash…" />
         <div className="mt-2.5">
           <Field label={t("key.baseLabel")} value={base} onChange={setBase} placeholder="https://dashscope.aliyuncs.com/compatible…" />
@@ -219,16 +278,10 @@ function KeyPanel({ current, house, free, onSave, close }: { current: string; ho
       <div className="mt-3 flex items-center justify-between border-t border-rule pt-3">
         <span className="text-[11px] text-ink-4">Get an API key from your provider.</span>
         <div className="flex gap-1.5">
-          {current && (
+          {(current || base || model) && (
             <button
               type="button"
-              onClick={() => {
-                setDraft("");
-                try {
-                  localStorage.removeItem(STORAGE_KEY);
-                } catch {}
-                onSave("");
-              }}
+              onClick={resetToServerDefault}
               className="h-8 rounded-lg px-3 text-[12.5px] font-medium text-ink-2 hover:bg-sunk"
             >
               {t("key.remove")}

@@ -12,7 +12,8 @@
  * 因为它们就是推文的一部分。
  *
  * 跑法：
- *   node scripts/import-x-bookmarks.js            # 需要 DATABASE_URL
+ *   node scripts/import-x-bookmarks.js            # 需要 DATABASE_URL（保留已下架/去重的墓碑，不复活）
+ *   node scripts/import-x-bookmarks.js --restore  # 灾备：把已下架墓碑也一并恢复上架
  *   node scripts/import-x-bookmarks.js --dry      # 只看会导入什么，不写
  */
 import { readFileSync, existsSync } from "node:fs";
@@ -21,6 +22,7 @@ import { neon } from "@neondatabase/serverless";
 
 const require = createRequire(import.meta.url);
 const DRY = process.argv.includes("--dry");
+const RESTORE = process.argv.includes("--restore");
 const LIB = "D:/shujia/gloss-library/data/library.db";
 const KEY = "NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY";
 
@@ -113,16 +115,24 @@ if (!userId) {
 console.log(`  写入账号 ${userId} …\n`);
 const BATCH = 50;
 let done = 0;
-for (let i = 0; i < items.length; i += BATCH) {
-  const slice = items.slice(i, i + BATCH);
-  await sql().query(
-    `insert into articles (user_id, id, article_id, data, doc, deleted, updated_at)
+const upsertSql = RESTORE
+  ? `insert into articles (user_id, id, article_id, data, doc, deleted, updated_at)
      select $1, r.id, r.id, r.data, r.doc, false, now()
      from jsonb_to_recordset($2::jsonb) as r(id text, data jsonb, doc jsonb)
      on conflict (user_id, id) do update set
-       data = articles.data || excluded.data, doc = excluded.doc, deleted = false, updated_at = now()`,
-    [userId, JSON.stringify(slice)]
-  );
+       data = articles.data || excluded.data, doc = excluded.doc, deleted = false, updated_at = now()`
+  : `insert into articles (user_id, id, article_id, data, doc, deleted, updated_at)
+     select $1, r.id, r.id, r.data, r.doc, false, now()
+     from jsonb_to_recordset($2::jsonb) as r(id text, data jsonb, doc jsonb)
+     on conflict (user_id, id) do update set
+       data = articles.data || excluded.data,
+       doc = coalesce(excluded.doc, articles.doc),
+       updated_at = now()
+     where not articles.deleted`;
+
+for (let i = 0; i < items.length; i += BATCH) {
+  const slice = items.slice(i, i + BATCH);
+  await sql().query(upsertSql, [userId, JSON.stringify(slice)]);
   done += slice.length;
   process.stdout.write(`\r  ${done} / ${items.length}`);
 }
@@ -146,28 +156,29 @@ if (prog.length) {
   console.log(`  另外导入了 ${prog.length} 条阅读进度`);
 }
 
-const check = await sql().query("select count(*)::int as n from articles where user_id = $1", [userId]);
-console.log(`  库里现在有 ${check[0].n} 篇文章（这个账号）`);
+const check = await sql().query("select count(*) filter (where not deleted)::int as n from articles where user_id = $1", [userId]);
+console.log(`  库里现在有 ${check[0].n} 篇在架文章（这个账号）`);
 
-// 自检：每一篇都该有正文、都不该是墓碑。
-// 有一台设备如果本地存不下这批数据，会把它们当成「本地删了」推回服务器，
-// 于是库里的行变成墓碑（data 为空、deleted 为 true）。导入后立刻查一遍，
-// 早发现比过几天才发现强。
+// 自检：每一篇在架文章都该有正文。读者主动下架/去重的墓碑默认保持下架，只有加 --restore 才恢复。
 const audit = await sql().query(
   `select count(*)::int as n,
-          count(doc)::int as with_doc,
+          count(*) filter (where not deleted)::int as active,
+          count(doc) filter (where not deleted)::int as active_with_doc,
           count(*) filter (where deleted)::int as deleted,
-          count(*) filter (where data::text = '{}')::int as empty
+          count(*) filter (where not deleted and data::text = '{}')::int as empty
    from articles where user_id = $1`,
   [userId]
 );
 const a = audit[0];
-if (a.n === items.length && a.with_doc === items.length && a.deleted === 0) {
-  console.log(`  ✅ 全部 ${a.n} 篇都带正文，没有被覆盖`);
+if (a.active > 0 && a.active_with_doc === a.active && a.empty === 0) {
+  console.log(
+    a.deleted > 0
+      ? `  ✅ 在架 ${a.active} 篇全部带正文（另有已下架/去重 ${a.deleted} 篇保持忽略；如需全量恢复请加 --restore）`
+      : `  ✅ 全部 ${a.active} 篇都带正文，没有被覆盖`
+  );
 } else {
-  console.log(`  ⚠️  有异常：共 ${a.n} 篇，带正文 ${a.with_doc} 篇，墓碑 ${a.deleted} 篇，空 ${a.empty} 篇`);
-  console.log("     （有设备本地存不下这批数据，把它们当成删除推了回来。");
-  console.log("      重新跑一次这个脚本即可恢复：on conflict 会把 deleted 改回 false 并补上正文。）");
+  console.log(`  ⚠️  有异常：总计 ${a.n} 篇，在架 ${a.active} 篇（带正文 ${a.active_with_doc} 篇），墓碑 ${a.deleted} 篇，空数据 ${a.empty} 篇`);
+  console.log("     （若是旧设备同步异常导致误删，可加 --restore 参数重新跑一次恢复全量书签。）");
 }
 
 console.log("\n  完事。打开书架应该就能看到你的 X 书签了。\n");

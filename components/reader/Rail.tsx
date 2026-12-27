@@ -1,8 +1,9 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { briefInLang, resolveBriefLang } from "@/lib/brief";
 import { useGlosses, useHighlights, useStore } from "@/lib/store";
-import { useT } from "@/lib/lang-context";
+import { useLang } from "@/lib/lang-context";
 import { useReader } from "./context";
 
 type Geo = { docTop: number; docH: number; blocks: { id: string; top: number; h: number; heading: boolean; fill: number }[] };
@@ -14,10 +15,11 @@ type Geo = { docTop: number; docH: number; blocks: { id: string; top: number; h:
  */
 export function Rail({ articleEl }: { articleEl: HTMLElement | null }) {
   const { ix } = useReader();
-  const t = useT();
+  const { lang, t } = useLang();
   const glosses = useGlosses(ix.article.id);
   const highlights = useHighlights(ix.article.id);
   const brief = useStore((s) => s.briefs[ix.article.id]);
+  const briefLang = useStore((s) => s.briefLang);
   const size = useStore((s) => s.settings.size);
   const railRef = useRef<HTMLDivElement>(null);
   const [geo, setGeo] = useState<Geo | null>(null);
@@ -83,7 +85,7 @@ export function Rail({ articleEl }: { articleEl: HTMLElement | null }) {
     window.scrollTo({ top: geo.docTop + y / k - window.innerHeight * 0.3, behavior: drag.current ? "instant" : "smooth" });
   };
 
-  const sections = brief?.status === "ready" ? brief.data.sections : [];
+  const sections = brief?.status === "ready" ? briefInLang(brief.data, resolveBriefLang(brief.data, briefLang ?? lang)).sections : [];
   const hoverSection = (() => {
     if (hoverY === null || !sections.length) return null;
     let found: { title: string; start: number; y: number } | null = null;
